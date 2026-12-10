@@ -68,9 +68,10 @@ Existing core tools kept and not broken.
 |--|--|
 | Core (pre-existing) | 11 |
 | Newly added | 43 |
-| **Total tools** | **54** |
+| **Total tools (Roh, Stand API-Inventar)** | **54** |
 | Real implementations | 52 |
 | Stubs | 2 (`datasec_send_ticket_mail`, `datasec_sso_status`) |
+| L1-Helfer inkl. DataSec-Steuer | 18 (`h_send_mail` bleibt Stub, siehe `docs/DATASEC-STEUER.md`) |
 
 Among newly added: 42 real + 1 stub (`datasec_sso_status`). Pre-existing stub `datasec_send_ticket_mail` kept.
 
@@ -92,6 +93,13 @@ Feature flag `DATASEC_HELPERS_ENABLED` (default true). Details: `docs/HELPERS.md
 | datasec_h_news | done | Newsticker (eine SOAP-Suche) |
 | datasec_h_create_ticket | done | Preview ohne confirm; Gate bei confirm |
 | datasec_h_add_note | done | Preview ohne confirm; Gate bei confirm |
-| datasec_h_set_state | done | Preview ohne confirm; Gate bei confirm |
+| datasec_h_set_state | done | Preview ohne confirm; Gate bei confirm; optionales `env` |
+| datasec_h_inbox | done | Mandanten-Dashboard, Delta, Paging, Buckets. `env` Pflicht. Siehe `docs/DATASEC-STEUER.md` |
+| datasec_h_dossier | done | Ein Ticket inkl. Notizen, gefilterter Historie, Anlagen-Index |
+| datasec_h_craftsman | done | Handwerker: Frist nur wenn Feld/Notiz, sonst null |
+| datasec_h_attachment | done | PDF Text (Default) / Datei. TICKETARCHIV gesperrt |
+| datasec_h_forward | done | Weiterleitung Login. Preview ohne confirm |
+| datasec_h_attach_document | done | Upload TICKETANLAGEN. Preview ohne Bytes |
+| datasec_h_send_mail | **stub** | API hat kein sendMail. confirm sendet nicht |
 
-Raw-only gaps (bewusst): Prozess-Buttons/Felder, forward/link/master, Dokument-Writes, App-User/GP/EED, Deeplinks — siehe `docs/HELPERS.md`.
+Raw-only gaps (bewusst): Prozess-Buttons/Felder, link/master, Dokument-Index-Update, App-User/GP/EED, Deeplinks. Forward und Ticket-Upload haben Steuer-Helfer (`h_forward`, `h_attach_document`). Mail bleibt Stub. Siehe `docs/HELPERS.md` und `docs/DATASEC-STEUER.md`.

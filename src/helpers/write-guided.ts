@@ -1,8 +1,11 @@
 /**
  * Guided writes: preview unless confirm=true, then existing write gate.
  */
+import { createHash } from "node:crypto";
 import { canWrite, getAuth } from "../auth.js";
 import { session, STATE_CODES } from "../client.js";
+import * as documents from "../documents.js";
+import * as rest from "../rest.js";
 import * as soap from "../soap.js";
 import {
   CallTracker,
@@ -14,6 +17,8 @@ import {
 import { mapTopic } from "./topic.js";
 import { resolvePlace } from "./resolve-place.js";
 import { assertNotStreetKeyword } from "./find-tickets.js";
+import { looksLikeStreet } from "./normalize.js";
+import { bindExplicitEnv, bindOptionalEnv, fieldOf } from "./steer-common.js";
 
 /** Same rules as raw tools (`gateWrite` in tools.ts / tools-extended.ts). */
 export function checkWriteGate(confirm: boolean | undefined): string | null {
@@ -66,6 +71,8 @@ export interface CreateTicketGuidedInput {
   street?: string;
   houseNumbers?: string[] | string;
   confirm?: boolean;
+  /** When set, switches the session. Omitted keeps DATASEC_ENV. */
+  env?: unknown;
 }
 
 export async function createTicketGuided(
@@ -73,6 +80,10 @@ export async function createTicketGuided(
 ): Promise<HelperEnvelope> {
   const tracker = new CallTracker();
   const warnings: string[] = [];
+  const envBound = bindOptionalEnv(input.env);
+  if (!envBound.ok) {
+    return failEnvelope(envBound.error, { resolution: { streetAsKeyword: false } });
+  }
 
   try {
     const topic = mapTopic(input.topic ?? input.keyword);
@@ -199,17 +210,21 @@ export interface AddNoteGuidedInput {
   note: string;
   checkDuplicates?: boolean;
   confirm?: boolean;
+  env?: unknown;
 }
 
 export async function addNoteGuided(
   input: AddNoteGuidedInput
 ): Promise<HelperEnvelope> {
+  const envBound = bindOptionalEnv(input.env);
+  if (!envBound.ok) return failEnvelope(envBound.error);
   const tracker = new CallTracker();
   const warnings: string[] = [];
   const planned = {
     ticketnr: input.ticketnr,
     note: input.note,
     noteLength: input.note?.length ?? 0,
+    env: envBound.env,
   };
 
   if (input.confirm !== true) {
@@ -277,11 +292,14 @@ export interface SetStateGuidedInput {
   notice?: string;
   param?: string;
   confirm?: boolean;
+  env?: unknown;
 }
 
 export async function setStateGuided(
   input: SetStateGuidedInput
 ): Promise<HelperEnvelope> {
+  const envBound = bindOptionalEnv(input.env);
+  if (!envBound.ok) return failEnvelope(envBound.error);
   const tracker = new CallTracker();
   const appliedState = normalizeState(input.state);
   const planned = {
@@ -337,4 +355,297 @@ export async function setStateGuided(
       raw_calls: tracker.calls,
     });
   }
+}
+
+const MAIL_UNAVAILABLE =
+  "Nicht verfügbar: DOKU@WEB API V1.7 hat keine Methode sendTicketMail/sendMail. " +
+  "Die Mail wird nicht gesendet. Bitte in der Datasec-UI schicken oder den Endpoint nachliefern. " +
+  "Weiterleitung an einen Bearbeiter geht über datasec_h_forward.";
+
+export interface ForwardGuidedInput {
+  env: unknown;
+  ticketnr: string;
+  receiver: string;
+  disableDepositCheck?: boolean;
+  confirm?: boolean;
+  deps?: {
+    forwardTicket?: typeof soap.forwardTicket;
+  };
+}
+
+export async function forwardGuided(input: ForwardGuidedInput): Promise<HelperEnvelope> {
+  const bound = bindExplicitEnv(input.env);
+  if (!bound.ok) return failEnvelope(bound.error, { resolution: { streetAsKeyword: false } });
+  if (input.receiver && looksLikeStreet(input.receiver)) {
+    return failEnvelope(
+      `HARD-NO: Empfänger '${input.receiver}' sieht nach einer Straße aus. forwardTicket erwartet ein Login (sReceiver), keine Adresse.`,
+      { resolution: { env: bound.env, streetAsKeyword: false } }
+    );
+  }
+  const planned = {
+    env: bound.env,
+    ticketnr: input.ticketnr,
+    receiver: input.receiver,
+    disableDepositCheck: input.disableDepositCheck === true,
+  };
+  if (!planned.ticketnr || !planned.receiver) {
+    return failEnvelope("ticketnr und receiver (Login des Bearbeiters) sind Pflicht.", {
+      data: { mode: "preview", action: "forward", planned },
+      resolution: { env: bound.env, confirm: false, streetAsKeyword: false },
+    });
+  }
+  if (input.confirm !== true) {
+    return okEnvelope(
+      {
+        mode: "preview",
+        action: "forward",
+        planned,
+        message:
+          "Keine Weiterleitung. confirm:true setzt den Bearbeiter über SOAP forwardTicket (sReceiver = Login).",
+      },
+      { resolution: { env: bound.env, confirm: false, streetAsKeyword: false } }
+    );
+  }
+  const blocked = checkWriteGate(true);
+  if (blocked) {
+    return failEnvelope(blocked, {
+      data: { mode: "blocked", action: "forward", planned },
+      resolution: { env: bound.env, confirm: true },
+    });
+  }
+  const tracker = new CallTracker();
+  const forward = input.deps?.forwardTicket ?? soap.forwardTicket.bind(soap);
+  try {
+    const result = await tracker.track("forward_ticket", () =>
+      forward(planned.ticketnr, planned.receiver, planned.disableDepositCheck)
+    );
+    return okEnvelope(
+      {
+        mode: "executed",
+        action: "forward",
+        planned,
+        ok: result.ok,
+        httpStatus: result.httpStatus,
+        success: result.success,
+        errorText: result.errorText,
+        infoText: result.infoText,
+        data: result.json,
+      },
+      { resolution: { env: bound.env, confirm: true, streetAsKeyword: false }, raw_calls: tracker.calls }
+    );
+  } catch (e) {
+    return failEnvelope(e instanceof Error ? e.message : String(e), {
+      raw_calls: tracker.calls,
+      resolution: { env: bound.env, confirm: true },
+    });
+  }
+}
+
+export interface AttachDocumentGuidedInput {
+  env: unknown;
+  ticketnr?: string;
+  ticketid?: string;
+  filename: string;
+  filetype?: string;
+  contentBase64?: string;
+  textContent?: string;
+  documentType?: string;
+  indexfields?: Record<string, string>;
+  confirm?: boolean;
+  deps?: {
+    getTicketByNr?: typeof rest.getTicketByNr;
+    archiveRest?: typeof documents.archiveDocumentRest;
+  };
+}
+
+function materializeUpload(input: AttachDocumentGuidedInput):
+  | { ok: true; base64: string; byteLength: number; sha256: string }
+  | { ok: false; error: string } {
+  const filetype = (input.filetype ?? (input.textContent && !input.contentBase64 ? "txt" : "pdf")).toLowerCase();
+  if (input.contentBase64?.trim()) {
+    const cleaned = input.contentBase64.replace(/\s+/g, "");
+    if (!/^[A-Za-z0-9+/]+={0,2}$/.test(cleaned)) {
+      return { ok: false, error: "contentBase64 ist kein gültiges Base64." };
+    }
+    const buf = Buffer.from(cleaned, "base64");
+    if (!buf.length) return { ok: false, error: "Datei ist leer." };
+    return {
+      ok: true,
+      base64: cleaned,
+      byteLength: buf.length,
+      sha256: createHash("sha256").update(buf).digest("hex"),
+    };
+  }
+  if (input.textContent != null) {
+    if (filetype === "pdf") {
+      return { ok: false, error: "PDF braucht contentBase64. textContent wird nicht in ein PDF umgewandelt." };
+    }
+    const buf = Buffer.from(input.textContent, "utf8");
+    if (!buf.length) return { ok: false, error: "textContent ist leer." };
+    return {
+      ok: true,
+      base64: buf.toString("base64"),
+      byteLength: buf.length,
+      sha256: createHash("sha256").update(buf).digest("hex"),
+    };
+  }
+  return { ok: false, error: "contentBase64 oder textContent fehlt." };
+}
+
+export async function attachDocumentGuided(
+  input: AttachDocumentGuidedInput
+): Promise<HelperEnvelope> {
+  const bound = bindExplicitEnv(input.env);
+  if (!bound.ok) return failEnvelope(bound.error, { resolution: { streetAsKeyword: false, ticketarchiv: false } });
+  const documentType = (input.documentType ?? "TICKETANLAGEN").trim();
+  if (/^TICKETARCHIV$/i.test(documentType)) {
+    return failEnvelope("TICKETARCHIV ist gesperrt. Anlagen nach TICKETANLAGEN mit TICKETID.", {
+      resolution: { env: bound.env, ticketarchiv: false, streetAsKeyword: false },
+    });
+  }
+  const bytes = materializeUpload(input);
+  const planned: Record<string, unknown> = {
+    env: bound.env,
+    action: "attach_document",
+    documentType,
+    ticketnr: input.ticketnr ?? null,
+    ticketid: input.ticketid ?? null,
+    filename: input.filename,
+    filetype: input.filetype ?? (input.textContent && !input.contentBase64 ? "txt" : "pdf"),
+    byteLength: bytes.ok ? bytes.byteLength : null,
+    sha256: bytes.ok ? bytes.sha256 : null,
+  };
+  if (!bytes.ok || !input.filename?.trim() || (!input.ticketnr && !input.ticketid)) {
+    const missing = [
+      !input.filename?.trim() ? "filename" : null,
+      !input.ticketnr && !input.ticketid ? "ticketnr oder ticketid" : null,
+      !bytes.ok ? bytes.error : null,
+    ].filter(Boolean);
+    return failEnvelope(`Anhang unvollständig: ${missing.join("; ")}`, {
+      data: { mode: "preview", action: "attach_document", planned },
+      resolution: { env: bound.env, confirm: false, ticketarchiv: false },
+    });
+  }
+  if (input.confirm !== true) {
+    return okEnvelope(
+      {
+        mode: "preview",
+        action: "attach_document",
+        planned,
+        message:
+          "Kein Upload. confirm:true archiviert über REST adddocument nach TICKETANLAGEN (TICKETID wird beim Ausführen gelesen). Bytes stehen nicht in dieser Vorschau.",
+      },
+      { resolution: { env: bound.env, confirm: false, ticketarchiv: false, streetAsKeyword: false } }
+    );
+  }
+  const blocked = checkWriteGate(true);
+  if (blocked) {
+    return failEnvelope(blocked, {
+      data: { mode: "blocked", action: "attach_document", planned },
+      resolution: { env: bound.env, confirm: true, ticketarchiv: false },
+    });
+  }
+
+  const tracker = new CallTracker();
+  const getTicket = input.deps?.getTicketByNr ?? rest.getTicketByNr.bind(rest);
+  const archive = input.deps?.archiveRest ?? documents.archiveDocumentRest.bind(documents);
+  try {
+    let ticketid = input.ticketid?.trim() || "";
+    if (!ticketid) {
+      const found = await tracker.track("get_ticket", () => getTicket(input.ticketnr!, { timeoutMs: 20_000 }));
+      if (!found.ok || !found.ticket) {
+        return failEnvelope(found.error ?? `Ticket ${input.ticketnr} nicht gefunden`, {
+          data: { mode: "blocked", action: "attach_document", planned },
+          raw_calls: tracker.calls,
+          resolution: { env: bound.env, confirm: true },
+        });
+      }
+      ticketid = fieldOf(found.ticket as Record<string, unknown>, "ticketid", "TICKETID") ?? "";
+      if (!ticketid) {
+        return failEnvelope("ticketid fehlt — Upload nach TICKETANLAGEN braucht die interne ID.", {
+          data: { mode: "blocked", planned },
+          raw_calls: tracker.calls,
+        });
+      }
+    }
+    const indexfields: Record<string, string> = {
+      ...(input.indexfields ?? {}),
+      TICKETID: ticketid,
+      DATEINAME: input.filename,
+    };
+    const result = await tracker.track("archive_document_rest", () =>
+      archive({
+        documentType,
+        indexfields,
+        inputfileBase64: bytes.base64,
+        filetype: String(planned.filetype),
+        ticketid,
+      })
+    );
+    return okEnvelope(
+      {
+        mode: "executed",
+        action: "attach_document",
+        planned: { ...planned, ticketid },
+        ok: result.ok,
+        httpStatus: result.httpStatus,
+        error: result.error,
+        responseSnippet: result.text?.slice(0, 500) ?? "",
+      },
+      {
+        resolution: { env: bound.env, confirm: true, ticketarchiv: false, streetAsKeyword: false },
+        raw_calls: tracker.calls,
+      }
+    );
+  } catch (e) {
+    return failEnvelope(e instanceof Error ? e.message : String(e), {
+      raw_calls: tracker.calls,
+      resolution: { env: bound.env, confirm: true },
+    });
+  }
+}
+
+export interface SendMailGuidedInput {
+  env: unknown;
+  ticketnr: string;
+  to?: string;
+  subject?: string;
+  body?: string;
+  confirm?: boolean;
+}
+
+export async function sendMailGuided(input: SendMailGuidedInput): Promise<HelperEnvelope> {
+  const bound = bindExplicitEnv(input.env);
+  if (!bound.ok) return failEnvelope(bound.error, { resolution: { streetAsKeyword: false } });
+  const planned = {
+    env: bound.env,
+    ticketnr: input.ticketnr,
+    to: input.to ?? null,
+    subject: input.subject ?? null,
+    bodyLength: input.body?.length ?? 0,
+  };
+  if (input.confirm !== true) {
+    return okEnvelope(
+      {
+        mode: "preview",
+        action: "send_mail",
+        planned,
+        api: "unavailable",
+        message: MAIL_UNAVAILABLE,
+      },
+      { resolution: { env: bound.env, confirm: false, executed: false }, warnings: [MAIL_UNAVAILABLE] }
+    );
+  }
+  const blocked = checkWriteGate(true);
+  if (blocked) {
+    return failEnvelope(blocked, {
+      data: { mode: "blocked", action: "send_mail", planned, api: "unavailable" },
+      resolution: { env: bound.env, confirm: true, executed: false },
+    });
+  }
+  return failEnvelope(MAIL_UNAVAILABLE, {
+    data: { mode: "unavailable", action: "send_mail", planned, executed: false },
+    resolution: { env: bound.env, confirm: true, executed: false },
+    warnings: [MAIL_UNAVAILABLE],
+  });
 }

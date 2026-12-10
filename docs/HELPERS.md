@@ -19,6 +19,7 @@ Freitext-Gehirn für Claude. Raw-Tools (`datasec_*`) bleiben 1:1 unverändert.
 | Dokumente / Akten / Anlagen | `datasec_h_find_documents` |
 | Newsticker | `datasec_h_news` |
 | Ticket anlegen / Notiz / Status | `datasec_h_*` Write-Tools, **ohne confirm = Vorschau** |
+| DataSec-Steuer (Mandanten-Dashboard, Akte, Handwerker, PDF, Weiterleitung, Upload) | `datasec_h_inbox`, `h_dossier`, `h_craftsman`, `h_attachment`, `h_forward`, `h_attach_document`, `h_send_mail` — siehe `docs/DATASEC-STEUER.md`. `h_ask` routet sie nicht. |
 
 Raw `datasec_search_tickets` nur, wenn `ticketnr` / `partnerId` / echtes Keyword **schon klar** sind.
 
@@ -26,8 +27,8 @@ Raw `datasec_search_tickets` nur, wenn `ticketnr` / `partnerId` / echtes Keyword
 
 Helpers und Raw-Tools tragen MCP-`annotations`, damit Claude Connectors **Read** vs **Write** gruppiert (kein 65-Toggle-Klick):
 
-- **Read** → UI-Gruppe **Always allow**: `datasec_h_resolve`, `h_find_tickets`, `h_find_documents`, `h_catalog`, `h_news`, `h_partner_context`, `h_ticket_briefing` (+ alle read-only `datasec_*`).
-- **Write** → UI-Gruppe **Needs approval**: `datasec_h_create_ticket`, `h_add_note`, `h_set_state`, und **`datasec_h_ask`** (kann mit `confirm:true` schreiben).
+- **Read** → UI-Gruppe **Always allow**: `datasec_h_resolve`, `h_find_tickets`, `h_find_documents`, `h_catalog`, `h_news`, `h_partner_context`, `h_ticket_briefing`, `h_inbox`, `h_dossier`, `h_craftsman`, `h_attachment` (+ alle read-only `datasec_*`).
+- **Write** → UI-Gruppe **Needs approval**: `datasec_h_create_ticket`, `h_add_note`, `h_set_state`, `h_forward`, `h_attach_document`, `h_send_mail`, und **`datasec_h_ask`** (kann mit `confirm:true` schreiben).
 
 ## Claude-Skill (L2)
 
@@ -152,13 +153,14 @@ Abgedeckt über `datasec_h_ask` / Helfer:
 | Newsticker | `news` |
 | Schäden / Instandhaltung | `damage_reports` → partner_context include |
 | Ticket anlegen / Notiz / Status | guided writes, preview-then-confirm |
+| DataSec-Steuer (Dashboard, Akte, Handwerker, PDF, Weiterleitung, Upload) | `h_inbox`, `h_dossier`, `h_craftsman`, `h_attachment`, `h_forward`, `h_attach_document`, `h_send_mail`. Nicht über `h_ask`. Siehe `docs/DATASEC-STEUER.md` |
 
 Noch **raw-only** (kein Freitext-Intent — bewusst, um Tool-Stürme zu vermeiden):
 
-- Ticket-Prozess: Buttons, Felder, first step, forward, link, master-ticket, set_keyword, set_ticket_values, chat (Briefing-`include` deckt notes/links/history/attachments/attachment_texts/buttons/chat ab)
-- Dokument schreiben: archive, update index; Roh-Binary (`datasec_get_document format=binary`), search_in_process
+- Ticket-Prozess: Buttons, Felder, first step, link, master-ticket, set_keyword, set_ticket_values, chat (Briefing-`include` deckt notes/links/history/attachments/attachment_texts/buttons/chat ab). Weiterleiten an ein Login: `datasec_h_forward` (nicht über `h_ask`).
+- Dokument schreiben: Index ändern bleibt raw (`datasec_update_document`). Upload an ein Ticket: `datasec_h_attach_document`. Roh-Binary weiter `datasec_get_document format=binary` bzw. `datasec_h_attachment format=file`. search_in_process bleibt raw.
 - Stammdaten-Extras: App-User, GP-Masterdata, Sonderdaten, EED, Push-Flags, Kontakt-Update, Doc-read
-- Deep-Links Kap. 3, Bridge, SSO-Stub, Mail-Stub
+- Deep-Links Kap. 3, Bridge, SSO-Stub. Mail bleibt Stub (`datasec_h_send_mail` sendet ebenfalls nicht).
 
 Diese bleiben über `datasec_*` erreichbar, wenn der User sie ausdrücklich braucht.
 
@@ -182,4 +184,11 @@ src/helpers/
   find-documents.ts
   news.ts
   register-helpers.ts
+  steer-common.ts      # env-Pflicht, Mandanten-Präfix, Datum, Notiz/Historie-Parser
+  steer-classify.ts    # Dashboard-Buckets und Eingangskanal
+  steer-inbox.ts       # datasec_h_inbox
+  steer-dossier.ts     # datasec_h_dossier
+  steer-craftsman.ts   # datasec_h_craftsman
+  steer-attachment.ts  # datasec_h_attachment
+  steer-register.ts    # MCP-Registrierung der Steuer-Tools
 ```

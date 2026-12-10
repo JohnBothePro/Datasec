@@ -22,6 +22,7 @@ import {
   createTicketGuided,
   setStateGuided,
 } from "./write-guided.js";
+import { registerSteerTools } from "./steer-register.js";
 import { ann } from "../tool-annotations.js";
 
 export const HELPER_TOOL_NAMES = [
@@ -36,6 +37,13 @@ export const HELPER_TOOL_NAMES = [
   "datasec_h_create_ticket",
   "datasec_h_add_note",
   "datasec_h_set_state",
+  "datasec_h_inbox",
+  "datasec_h_dossier",
+  "datasec_h_craftsman",
+  "datasec_h_attachment",
+  "datasec_h_forward",
+  "datasec_h_attach_document",
+  "datasec_h_send_mail",
 ] as const;
 
 const includeBriefing = z
@@ -380,6 +388,10 @@ export function registerHelperTools(server: McpServer): boolean {
         street: z.string().optional(),
         houseNumbers: houseNumbersSchema,
         confirm: z.boolean().optional(),
+        env: z
+          .enum(["test", "prod"])
+          .optional()
+          .describe("Optional. Wenn gesetzt, schaltet die Session vor dem Schreiben. Sonst DATASEC_ENV."),
       },
     },
     async (args) => {
@@ -406,6 +418,7 @@ export function registerHelperTools(server: McpServer): boolean {
         note: z.string().min(1),
         checkDuplicates: z.boolean().optional(),
         confirm: z.boolean().optional(),
+        env: z.enum(["test", "prod"]).optional().describe("Optional. Wenn gesetzt, Session wechseln."),
       },
     },
     async (args) => {
@@ -433,6 +446,7 @@ export function registerHelperTools(server: McpServer): boolean {
         notice: z.string().optional(),
         param: z.string().optional(),
         confirm: z.boolean().optional(),
+        env: z.enum(["test", "prod"]).optional().describe("Optional. Wenn gesetzt, Session wechseln."),
       },
     },
     async (args) => {
@@ -447,6 +461,8 @@ export function registerHelperTools(server: McpServer): boolean {
       }
     }
   );
+
+  registerSteerTools(server);
 
   console.error(
     `[datasec-mcp] helpers enabled: ${HELPER_TOOL_NAMES.join(", ")}`

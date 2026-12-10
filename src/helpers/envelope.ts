@@ -165,9 +165,13 @@ function strField(rec: Record<string, unknown>, ...keys: string[]): string | und
   return undefined;
 }
 
+/** Marker so Steuer-Zeilen (Kanal, Bucket, Akteure) nicht auf die 8 Kompaktfelder kollabieren. */
+export const STEER_SHAPE = "steer";
+
 export function looksLikeTicketRecord(v: unknown): v is Record<string, unknown> {
   if (!v || typeof v !== "object" || Array.isArray(v)) return false;
   const o = v as Record<string, unknown>;
+  if (o.shape === STEER_SHAPE) return false;
   return (
     "ticketid" in o ||
     "ticketnr" in o ||

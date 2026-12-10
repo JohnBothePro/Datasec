@@ -22,6 +22,7 @@ Vollständige Tool-Inventar-Datei: **`TOOLS-INVENTORY.md`**.
 | SSO Kap. 4 | `datasec_sso_status` (nicht unterstützt V1.7) |
 | Bridge Kap. 1 | `datasec_bridge_info` |
 | **L1 Helpers** | Seconds-latency: `datasec_h_ask` (ein Call, dann antworten). Auto-Adresse aus Datasec nach Feld-Discovery (OBJEKTAKTE/MIETERAKTE + Cache; kein STREET-404). Tickets, Akten, Stammdaten, Katalog, News. Siehe **`docs/HELPERS.md`**. |
+| **DataSec-Steuer** | `datasec_h_inbox`, `h_dossier`, `h_craftsman`, `h_attachment`, `h_forward`, `h_attach_document`, `h_send_mail`. `env` test\|prod Pflicht, Schreiben nur mit `confirm:true`. Siehe **`docs/DATASEC-STEUER.md`**. |
 
 Schreiben ist **vollständig implementiert** (nicht „Phase 2“), aber abgesichert:
 
