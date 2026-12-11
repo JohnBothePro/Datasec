@@ -222,15 +222,24 @@ export function registerSteerTools(server: McpServer): void {
     {
       annotations: ann.write(),
       description:
-        "Ticketmail vorbereiten. Die DOKU@WEB-API hat keinen Versand: ohne confirm Vorschau, " +
-        "mit confirm:true weiterhin keine Sendung (klarer Fehler, kein stiller Erfolg). env ist Pflicht.",
+        "Ticketmail senden (SOAP sendTicketMail, DOKU@WEB §2.5.2.23). " +
+        "Pflicht: to, subject, body, env. Optional: cc, bcc, attachments. " +
+        "Ohne confirm:true nur Vorschau (Empfänger, Betreff, Text), kein Datasec-Aufruf. " +
+        "confirm:true sendet nach dem Write-Gate. Fehlt SUCCESS: Versand unklar, nicht wiederholen.",
       inputSchema: {
         env: envSchema,
         ticketnr: z.string(),
-        to: z.string().optional(),
-        subject: z.string().optional(),
-        body: z.string().optional(),
-        confirm: z.boolean().optional(),
+        to: z.union([z.string(), z.array(z.string())]).describe("Empfänger, Pflicht"),
+        cc: z.union([z.string(), z.array(z.string())]).optional(),
+        bcc: z.union([z.string(), z.array(z.string())]).optional(),
+        subject: z.string().describe("Betreff, Pflicht"),
+        body: z.string().describe("Mailtext, Pflicht"),
+        bodyFormat: z.enum(["text", "html"]).optional().describe("Default text: Zeilenumbrüche werden zu <br>"),
+        attachments: z
+          .array(z.object({ collectid: z.string(), viewname: z.string() }))
+          .optional()
+          .describe("Bereits archivierte DOKU@WEB-Dokumente"),
+        confirm: z.boolean().optional().describe("true sendet. Fehlt oder false = nur Vorschau"),
         debug: debugSchema,
       },
     },

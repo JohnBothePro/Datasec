@@ -160,7 +160,7 @@ Noch **raw-only** (kein Freitext-Intent — bewusst, um Tool-Stürme zu vermeide
 - Ticket-Prozess: Buttons, Felder, first step, link, master-ticket, set_keyword, set_ticket_values, chat (Briefing-`include` deckt notes/links/history/attachments/attachment_texts/buttons/chat ab). Weiterleiten an ein Login: `datasec_h_forward` (nicht über `h_ask`).
 - Dokument schreiben: Index ändern bleibt raw (`datasec_update_document`). Upload an ein Ticket: `datasec_h_attach_document`. Roh-Binary weiter `datasec_get_document format=binary` bzw. `datasec_h_attachment format=file`. search_in_process bleibt raw.
 - Stammdaten-Extras: App-User, GP-Masterdata, Sonderdaten, EED, Push-Flags, Kontakt-Update, Doc-read
-- Deep-Links Kap. 3, Bridge, SSO-Stub. Mail bleibt Stub (`datasec_h_send_mail` sendet ebenfalls nicht).
+- Deep-Links Kap. 3, Bridge, SSO-Stub. Ticketmail: `datasec_h_send_mail` → SOAP `sendTicketMail` §2.5.2.23, ohne confirm nur Vorschau.
 
 Diese bleiben über `datasec_*` erreichbar, wenn der User sie ausdrücklich braucht.
 

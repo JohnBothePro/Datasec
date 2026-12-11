@@ -14,7 +14,7 @@ Vollständige Tool-Inventar-Datei: **`TOOLS-INVENTORY.md`**.
 |---------|--------|
 | Meta | `datasec_status`, `datasec_set_env` |
 | Tickets (lesen) | `datasec_search_tickets`, `datasec_get_ticket`, `datasec_get_notes`, `datasec_get_links`, `datasec_get_state_history`, `datasec_get_process_buttons`, `datasec_get_process_fields`, `datasec_list_keywords`, `datasec_get_process_fields_first_step`, `datasec_get_latest_chat_messages` |
-| Tickets (schreiben) | `datasec_add_note`, `datasec_set_state`, `datasec_link_tickets`, `datasec_create_master_ticket`, `datasec_create_ticket`, `datasec_link_ticket_to_master`, `datasec_forward_ticket`, `datasec_press_process_button`, `datasec_set_keyword`, `datasec_set_ticket_values`, `datasec_send_ticket_mail` (Stub) |
+| Tickets (schreiben) | `datasec_add_note`, `datasec_set_state`, `datasec_link_tickets`, `datasec_create_master_ticket`, `datasec_create_ticket`, `datasec_link_ticket_to_master`, `datasec_forward_ticket`, `datasec_press_process_button`, `datasec_set_keyword`, `datasec_set_ticket_values`, `datasec_send_ticket_mail` (SOAP `sendTicketMail` §2.5.2.23) |
 | Dokumente §2.5.1 | `datasec_get_document`, `datasec_update_document`, `datasec_archive_document_soap`, `datasec_archive_document_rest`, `datasec_search_by_document_type`, `datasec_search_in_process`, `datasec_list_departments`, `datasec_list_document_types`, `datasec_get_document_type_structure` |
 | Stammdaten §2.5.3 | `datasec_get_partner_id`, `datasec_get_partner_contracts`, `datasec_get_partner_base_data`, `datasec_get_other_contract_partners_base`, `datasec_get_partner_extended_data`, `datasec_get_contract_conditions`, `datasec_get_app_users`, `datasec_get_business_partner_data`, `datasec_mark_document_read`, `datasec_set_app_user_push_flags`, `datasec_update_contact_data`, `datasec_insert_eed_data`, `datasec_get_special_supplementary_data` |
 | Weitere §2.5.4 | `datasec_get_damage_reports`, `datasec_get_news_ticker` |
@@ -236,7 +236,7 @@ Nur als Orientierung für Agenten — Details unter `/workspace/datasec_shared/p
 |-----------|--------|
 | `linkTicketToTicket` | ✅ SOAP implementiert |
 | `getLinkedTickets` | ✅ für `datasec_get_links` |
-| `sendTicketMail` / `sendMail` | ❌ **nicht** in API-Doku → Tool ist Stub mit klarer Fehlermeldung |
+| `sendTicketMail` | ✅ SOAP §2.5.2.23 (`datasec_send_ticket_mail`, `datasec_h_send_mail`). Ohne `confirm:true` nur Vorschau |
 | Unlink | ❌ nicht gefunden → UI |
 
 ## Projektstruktur

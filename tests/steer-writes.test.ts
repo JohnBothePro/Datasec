@@ -154,42 +154,144 @@ describe("datasec_h_attach_document", () => {
 });
 
 describe("datasec_h_send_mail", () => {
-  it("previews and still does not send when confirm is true", async () => {
-    await withSession(async () => {
-      const orig = globalThis.fetch;
-      let fetches = 0;
-      globalThis.fetch = (async () => {
-        fetches++;
-        throw new Error("network");
-      }) as typeof fetch;
-      try {
-        const preview = await sendMailGuided({
-          env: "test",
-          ticketnr: "32-1",
-          to: "a@example.test",
-          subject: "Stand",
-          body: "GEHEIM-NICHT-ECHO",
-        });
-        assert.equal(preview.ok, true);
-        assert.equal((preview.data as { mode: string; api: string }).mode, "preview");
-        assert.equal((preview.data as { api: string }).api, "unavailable");
-        assert.equal(JSON.stringify(preview).includes("GEHEIM-NICHT-ECHO"), false);
+  const mail = {
+    env: "test" as const,
+    ticketnr: "32-1",
+    to: "a@example.test",
+    subject: "Stand",
+    body: "Hallo Mandant",
+  };
 
-        const confirmed = await sendMailGuided({
-          env: "prod",
-          ticketnr: "32-1",
-          to: "a@example.test",
-          body: "GEHEIM-NICHT-ECHO",
+  it("previews recipients, subject and text and does not call Datasec", async () => {
+    await withSession(async () => {
+      let called = 0;
+      const preview = await sendMailGuided({
+        ...mail,
+        cc: "cc@example.test",
+        deps: {
+          sendTicketMail: async () => {
+            called++;
+            throw new Error("no send");
+          },
+        },
+      });
+      assert.equal(preview.ok, true);
+      const data = preview.data as {
+        mode: string;
+        sent: boolean;
+        planned: { to: string[]; cc: string[]; subject: string; body: string };
+      };
+      assert.equal(data.mode, "preview");
+      assert.equal(data.sent, false);
+      assert.deepEqual(data.planned.to, ["a@example.test"]);
+      assert.deepEqual(data.planned.cc, ["cc@example.test"]);
+      assert.equal(data.planned.subject, "Stand");
+      assert.equal(data.planned.body, "Hallo Mandant");
+      assert.equal(called, 0);
+    });
+  });
+
+  it("rejects missing fields without sending", async () => {
+    await withSession(async () => {
+      let called = 0;
+      const env = await sendMailGuided({
+        env: "test",
+        ticketnr: "32-1",
+        to: "a@example.test",
+        confirm: true,
+        deps: {
+          sendTicketMail: async () => {
+            called++;
+            throw new Error("no send");
+          },
+        },
+      });
+      assert.equal(env.ok, false);
+      assert.match(env.error ?? "", /subject|body|Pflicht/);
+      assert.equal(called, 0);
+    });
+  });
+
+  it("sends once on confirm and passes cc, bcc and attachments", async () => {
+    await withSession(async () => {
+      const seen: Array<Record<string, unknown>> = [];
+      const env = await sendMailGuided({
+        ...mail,
+        env: "prod",
+        bcc: "bcc@example.test",
+        attachments: [{ collectid: "C1", viewname: "TICKETANLAGEN" }],
+        confirm: true,
+        deps: {
+          sendTicketMail: async (opts) => {
+            seen.push(opts as unknown as Record<string, unknown>);
+            return {
+              ok: true,
+              httpStatus: 200,
+              rawXml: "",
+              json: { SUCCESS: true },
+              returnText: null,
+              success: true,
+            };
+          },
+        },
+      });
+      assert.equal(env.ok, true);
+      assert.equal((env.data as { sent: boolean }).sent, true);
+      assert.equal(seen.length, 1);
+      assert.deepEqual(seen[0].receivers, ["a@example.test"]);
+      assert.deepEqual(seen[0].bcc, ["bcc@example.test"]);
+      assert.equal(seen[0].subject, "Stand");
+      assert.match(String(seen[0].mailtext), /Hallo Mandant/);
+      assert.match(String(seen[0].attachment), /TICKETANLAGEN/);
+    });
+  });
+
+  it("reports a missing SUCCESS as unclear and does not send again", async () => {
+    await withSession(async () => {
+      let called = 0;
+      const env = await sendMailGuided({
+        ...mail,
+        confirm: true,
+        deps: {
+          sendTicketMail: async () => {
+            called++;
+            return {
+              ok: true,
+              httpStatus: 200,
+              rawXml: "",
+              json: { INFOTEXT: "angenommen?" },
+              returnText: null,
+              success: undefined,
+            };
+          },
+        },
+      });
+      assert.equal(env.ok, false);
+      assert.equal((env.data as { mode: string; sent: boolean }).mode, "unclear");
+      assert.equal((env.data as { sent: boolean }).sent, false);
+      assert.match(env.error ?? "", /Versand unklar, nicht wiederholen/);
+      assert.equal(called, 1);
+    });
+  });
+
+  it("does not send when the write gate blocks", async () => {
+    await withSession(async () => {
+      let called = 0;
+      const env = await runWithAuth({ name: "r", role: "read", envs: ["test", "prod"] }, () =>
+        sendMailGuided({
+          ...mail,
           confirm: true,
-        });
-        assert.equal(confirmed.ok, false);
-        assert.equal((confirmed.data as { mode: string; executed: boolean }).mode, "unavailable");
-        assert.equal((confirmed.data as { executed: boolean }).executed, false);
-        assert.match(confirmed.error ?? "", /sendTicketMail/);
-        assert.equal(fetches, 0);
-      } finally {
-        globalThis.fetch = orig;
-      }
+          deps: {
+            sendTicketMail: async () => {
+              called++;
+              throw new Error("no send");
+            },
+          },
+        })
+      );
+      assert.equal(env.ok, false);
+      assert.match(env.error ?? "", /Schreibzugriff/);
+      assert.equal(called, 0);
     });
   });
 });
@@ -234,13 +336,29 @@ describe("steer tools on the MCP server", () => {
       assert.match(JSON.stringify(preview), /preview/);
       assert.equal(fetches, 0);
 
+      const mailTool = listed.tools.find((t) => t.name === "datasec_h_send_mail");
+      assert.match(mailTool?.description ?? "", /sendTicketMail/);
+      assert.match(mailTool?.description ?? "", /2\.5\.2\.23/);
+      const mailRequired = (mailTool?.inputSchema as { required?: string[] }).required ?? [];
+      for (const key of ["env", "to", "subject", "body"]) {
+        assert.ok(mailRequired.includes(key), key);
+      }
+
       const mail = await client.callTool({
         name: "datasec_h_send_mail",
-        arguments: { env: "test", ticketnr: "32-1", body: "GEHEIM", confirm: true },
+        arguments: {
+          env: "test",
+          ticketnr: "32-1",
+          to: "a@example.test",
+          subject: "Stand",
+          body: "Hallo Mandant",
+        },
       });
       const mailJson = JSON.stringify(mail);
-      assert.match(mailJson, /sendTicketMail/);
-      assert.equal(mailJson.includes("GEHEIM"), false);
+      assert.match(mailJson, /preview/);
+      assert.match(mailJson, /a@example\.test/);
+      assert.match(mailJson, /Stand/);
+      assert.match(mailJson, /Hallo Mandant/);
       assert.equal(fetches, 0);
     } finally {
       globalThis.fetch = orig;

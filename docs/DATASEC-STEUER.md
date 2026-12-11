@@ -21,7 +21,7 @@ Eigenbestand, Default-Mandanten: **600, 605, 27, 900**. PartnerID-Präfix z. B. 
 | 4. Weiterleitung / Bearbeiter | `datasec_h_forward` | `receiver` = Login (`sReceiver`), keine Straße |
 | 4. Ticket anlegen | `datasec_h_create_ticket` | Straße nie als Keyword |
 | 4. Dokument anhängen | `datasec_h_attach_document` | REST `adddocument`, Default TICKETANLAGEN. Vorschau ohne Bytes (sha256 + Länge) |
-| 4. Ticketmail | `datasec_h_send_mail` und Roh-Stub `datasec_send_ticket_mail` | **sendet nicht** — API hat die Methode nicht |
+| 4. Ticketmail | `datasec_h_send_mail`, Roh-Tool `datasec_send_ticket_mail` | SOAP `sendTicketMail` §2.5.2.23. Pflicht to, subject, body. Optional cc, bcc, Anlagen. Ohne confirm nur Vorschau |
 
 Stundenlauf, ein Call pro Runde, dann nur bei `paging.complete === false` den `nextCursor` nachziehen:
 
@@ -57,14 +57,13 @@ Einzelnes Ticket: `datasec_h_dossier` mit derselben `env`. Schreiben immer zweis
 9. **Notizen im Handwerker-Tool** nur für die ersten 8 Treffer der Seite (`noteScan`).
 10. **Upload** geht über REST `adddocument` (ein Pfad, Indexfelder als JSON). SOAP `insertDoc2_1` bleibt das Roh-Tool `datasec_archive_document_soap`. TICKETARCHIV bleibt gesperrt. Die Vorschau enthält sha256 und Byte-Länge, nicht die Bytes.
 11. **PDF-Text** bleibt Default, auch bei `datasec_h_attachment`. `format=file` ist Base64. Über etwa 1 MB (`1_400_000` Base64-Zeichen) kommt `omittedReason: too_large` und die Länge, kein Payload. Kein OCR.
-12. **Mail** wird weder in der Vorschau noch mit `confirm:true` versendet. Der Body steht nicht im Envelope (nur `bodyLength`).
+12. **Mail** geht über SOAP `sendTicketMail` (DOKU@WEB V1.9 §2.5.2.23), nicht über die alte V1.7-Annahme. Ohne `confirm:true` nur Vorschau mit Empfängern, Betreff und Text, kein Aufruf. Mit `confirm:true` zuerst das Write-Gate, dann genau ein Versand. Fehlt `SUCCESS=true`, lautet die Meldung „Versand unklar, nicht wiederholen“ — der Helfer sendet nicht erneut.
 13. **`h_ask` ruft die neuen Tools nicht auf**, damit der Freitext-Pfad seine Latenz und den 10er-Deckel behält.
 
 ## Was die API nicht hergibt
 
 | Gewünscht | Grenze |
 |-----------|--------|
-| Ticketmail senden | Kein `sendTicketMail` / `sendMail` in DOKU@WEB V1.7. UI oder späterer Endpoint. |
 | Historie je Ticket oder je Mandant | Nur Zeitraum, gesamter Bestand. Filter passiert hier. |
 | Datumsfilter „seit X“ serverseitig | Nicht im abgesicherten Filtersatz. Paging + clientseitiges Delta. |
 | Eingangskanal, wenn die Ticket-XML ihn nicht führt | `channel: null`. Nicht aus dem Betreff geraten. |
@@ -74,15 +73,17 @@ Einzelnes Ticket: `datasec_h_dossier` mit derselben `env`. Schreiben immer zweis
 | OCR von Scans | `textEmpty` + Hinweis auf `format=file`. |
 | Unlink, SSO | unverändert nicht in der API. |
 
-## Deploy (erst nach Johns OK, nicht Teil dieses Stands)
+## Deploy (nicht ausgeführt)
+
+Dieser Branch ist der **volle Server-Stand**, nicht nur die Steuer-Helfer. Er enthält den Code, der auf SREW19TS05 läuft (`cursor/server-sync`, Commit `93f673f`: `sendTicketMail`, Partner/Adresse, Export/Watch, Archiv, Identities, postkorb-guard) plus die DataSec-Steuer-Helfer. Ein Deploy ersetzt den Dienst mit diesem Baum. Nichts davon weglassen, sonst fehlen Mail, Archiv oder Identitäten.
 
 Always-On auf **SREW19TS05**, Dienst **DatasecMCP** (nssm), Connector bleibt `https://datasec-mcp.johns-jarvis.com/mcp`.
 
 1. Auf dem Server das Arbeitsverzeichnis des Dienstes prüfen: `nssm get DatasecMCP AppDirectory` (typisch unter `C:\ProgramData\datasec-mcp-runtime`).
-2. Diesen Stand dort auschecken. Token- und Key-Dateien nicht aus dem Repo überschreiben.
+2. Diesen Branch vollständig auschecken (Server-Code und Helfer). Token- und Key-Dateien nicht aus dem Repo überschreiben.
 3. `npm ci` (oder `npm install`) und `npm run build`.
-4. `npm test`. Keine Schreibaufrufe gegen prod.
+4. `npm test`. Keine Schreibaufrufe gegen prod, keine echten Mails.
 5. Poppler: `pdftotext.exe` auf dem PATH des Dienstkontos oder `DATASEC_PDFTOTEXT_PATH` setzen. Sonst kommt bei PDF-Text `extractNote: tool_missing`.
 6. `nssm restart DatasecMCP`. Den Tunnel nur neu starten, wenn der Health-Check danach nicht mehr antwortet.
-7. Prüfen: `GET /health`, dann ein Read `datasec_h_inbox` mit `"env":"test"`, einem Mandanten und kleinem `pageSize`. Prod-Schreiben erst nach separater Freigabe, immer mit `confirm:true`.
-8. Im Connector die neuen Read-Tools auf Always allow und die Write-Tools (`h_forward`, `h_attach_document`, `h_send_mail`) auf Needs approval lassen.
+7. Prüfen: `GET /health`, dann ein Read `datasec_h_inbox` mit `"env":"test"`, einem Mandanten und kleinem `pageSize`. Prod-Schreiben und Ticketmail erst nach separater Freigabe, immer mit `confirm:true`.
+8. Im Connector die neuen Read-Tools auf Always allow und die Write-Tools (`h_forward`, `h_attach_document`, `h_send_mail`, `datasec_send_ticket_mail`) auf Needs approval lassen.

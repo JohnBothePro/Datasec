@@ -18,7 +18,13 @@ import { mapTopic } from "./topic.js";
 import { resolvePlace } from "./resolve-place.js";
 import { assertNotStreetKeyword } from "./find-tickets.js";
 import { looksLikeStreet } from "./normalize.js";
-import { bindExplicitEnv, bindOptionalEnv, fieldOf } from "./steer-common.js";
+import { bindExplicitEnv, bindOptionalEnv, fieldOf, steer } from "./steer-common.js";
+import {
+  buildAttachmentParam,
+  renderMailtext,
+  validateMailInput,
+  type AttachmentRef,
+} from "../ticket-mail.js";
 
 /** Same rules as raw tools (`gateWrite` in tools.ts / tools-extended.ts). */
 export function checkWriteGate(confirm: boolean | undefined): string | null {
@@ -357,11 +363,6 @@ export async function setStateGuided(
   }
 }
 
-const MAIL_UNAVAILABLE =
-  "Nicht verfügbar: DOKU@WEB API V1.7 hat keine Methode sendTicketMail/sendMail. " +
-  "Die Mail wird nicht gesendet. Bitte in der Datasec-UI schicken oder den Endpoint nachliefern. " +
-  "Weiterleitung an einen Bearbeiter geht über datasec_h_forward.";
-
 export interface ForwardGuidedInput {
   env: unknown;
   ticketnr: string;
@@ -608,44 +609,144 @@ export async function attachDocumentGuided(
 export interface SendMailGuidedInput {
   env: unknown;
   ticketnr: string;
-  to?: string;
+  to?: string | string[];
+  cc?: string | string[];
+  bcc?: string | string[];
   subject?: string;
   body?: string;
+  bodyFormat?: "text" | "html";
+  attachments?: AttachmentRef[];
   confirm?: boolean;
+  deps?: {
+    sendTicketMail?: typeof soap.sendTicketMail;
+  };
 }
+
+const MAIL_UNCLEAR =
+  "Versand unklar, nicht wiederholen. Datasec hat kein SUCCESS=true geliefert. Im Ticket prüfen und nicht erneut senden.";
 
 export async function sendMailGuided(input: SendMailGuidedInput): Promise<HelperEnvelope> {
   const bound = bindExplicitEnv(input.env);
   if (!bound.ok) return failEnvelope(bound.error, { resolution: { streetAsKeyword: false } });
-  const planned = {
+
+  const validated = validateMailInput({
+    ticketnr: input.ticketnr,
+    to: input.to ?? "",
+    cc: input.cc,
+    bcc: input.bcc,
+    subject: input.subject ?? "",
+    body: input.body ?? "",
+  });
+  const bodyFormat = input.bodyFormat ?? "text";
+  const planned = steer({
     env: bound.env,
     ticketnr: input.ticketnr,
-    to: input.to ?? null,
-    subject: input.subject ?? null,
-    bodyLength: input.body?.length ?? 0,
-  };
+    to: validated.to,
+    cc: validated.cc,
+    bcc: validated.bcc,
+    subject: input.subject ?? "",
+    body: input.body ?? "",
+    text: input.body ?? "",
+    bodyFormat,
+    attachments: input.attachments ?? [],
+  });
+
+  if (validated.errors.length) {
+    return failEnvelope(validated.errors.join(" "), {
+      data: { mode: "blocked", action: "send_mail", planned, sent: false },
+      resolution: { env: bound.env, confirm: input.confirm === true, executed: false, streetAsKeyword: false },
+    });
+  }
+
   if (input.confirm !== true) {
     return okEnvelope(
       {
         mode: "preview",
         action: "send_mail",
         planned,
-        api: "unavailable",
-        message: MAIL_UNAVAILABLE,
+        sent: false,
+        message:
+          "Nichts gesendet. Vorschau prüfen und denselben Aufruf mit confirm:true wiederholen (SOAP sendTicketMail §2.5.2.23).",
       },
-      { resolution: { env: bound.env, confirm: false, executed: false }, warnings: [MAIL_UNAVAILABLE] }
+      { resolution: { env: bound.env, confirm: false, executed: false, streetAsKeyword: false } }
     );
   }
+
   const blocked = checkWriteGate(true);
   if (blocked) {
     return failEnvelope(blocked, {
-      data: { mode: "blocked", action: "send_mail", planned, api: "unavailable" },
+      data: { mode: "blocked", action: "send_mail", planned, sent: false },
       resolution: { env: bound.env, confirm: true, executed: false },
     });
   }
-  return failEnvelope(MAIL_UNAVAILABLE, {
-    data: { mode: "unavailable", action: "send_mail", planned, executed: false },
-    resolution: { env: bound.env, confirm: true, executed: false },
-    warnings: [MAIL_UNAVAILABLE],
-  });
+
+  const tracker = new CallTracker();
+  const send = input.deps?.sendTicketMail ?? soap.sendTicketMail.bind(soap);
+  try {
+    const result = await tracker.track("send_ticket_mail", () =>
+      send({
+        ticketnr: input.ticketnr,
+        receivers: validated.to,
+        cc: validated.cc,
+        bcc: validated.bcc,
+        subject: input.subject ?? "",
+        mailtext: renderMailtext(input.body ?? "", bodyFormat),
+        attachment: buildAttachmentParam(input.attachments),
+      })
+    );
+    const sent = result.ok && result.success === true;
+    if (result.ok && result.success !== true) {
+      return failEnvelope(MAIL_UNCLEAR, {
+        data: {
+          mode: "unclear",
+          action: "send_mail",
+          planned,
+          sent: false,
+          success: result.success ?? null,
+          httpStatus: result.httpStatus,
+          errorText: result.errorText ?? null,
+          infoText: result.infoText ?? null,
+        },
+        warnings: [MAIL_UNCLEAR],
+        raw_calls: tracker.calls,
+        resolution: { env: bound.env, confirm: true, executed: false },
+      });
+    }
+    if (!sent) {
+      return failEnvelope(result.errorText || "Ticketmail nicht gesendet.", {
+        data: {
+          mode: "executed",
+          action: "send_mail",
+          planned,
+          sent: false,
+          success: result.success ?? null,
+          httpStatus: result.httpStatus,
+          errorText: result.errorText ?? null,
+        },
+        raw_calls: tracker.calls,
+        resolution: { env: bound.env, confirm: true, executed: true },
+      });
+    }
+    return okEnvelope(
+      {
+        mode: "executed",
+        action: "send_mail",
+        planned,
+        sent: true,
+        success: true,
+        httpStatus: result.httpStatus,
+        infoText: result.infoText,
+      },
+      {
+        resolution: { env: bound.env, confirm: true, executed: true, streetAsKeyword: false },
+        raw_calls: tracker.calls,
+      }
+    );
+  } catch (e) {
+    return failEnvelope(e instanceof Error ? e.message : String(e), {
+      data: { mode: "executed", action: "send_mail", planned, sent: false },
+      raw_calls: tracker.calls,
+      resolution: { env: bound.env, confirm: true, executed: false },
+    });
+  }
 }
