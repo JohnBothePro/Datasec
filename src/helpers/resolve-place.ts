@@ -6,6 +6,7 @@
  * Same file is a writable cache (not an ops-owned seed).
  * getPartnerId is NOT used (not an address search).
  */
+import { getPartnerProfile } from "../partner-address.js";
 import { readFileSync, writeFileSync } from "node:fs";
 import * as documents from "../documents.js";
 import type { DocRestResult } from "../documents.js";
@@ -288,6 +289,8 @@ export interface ResolvePlaceInput {
   city?: string;
   weNr?: string;
   partnerIds?: string[];
+  /** Mieter/Adresse/Einheit/Mandant zu den partnerIds ergänzen (Stammdaten, sonst Dokument-Hinweise, mit Cache). */
+  withAddress?: boolean;
   /** @deprecated use liveResolve; false skips Datasec (tests / offline). */
   allowDocumentFallback?: boolean;
   /** Default true: resolve via Datasec APIs. Seed is override only. */
@@ -784,19 +787,46 @@ export async function resolvePlace(input: ResolvePlaceInput): Promise<HelperEnve
 
   try {
     if (input.partnerIds?.length) {
-      const hits: AddressHit[] = input.partnerIds.map((id) => ({
-        street: input.street ?? "",
-        partnerId: id,
-        label: `Partner ${id}`,
-        score: 1,
-        source: "seed",
-      }));
+      const ids = input.partnerIds.slice(0, MAX_PARTNERS);
+      const profiles = input.withAddress
+        ? await Promise.all(
+            ids.map((id) =>
+              tracker.track("partner_profile", () => getPartnerProfile(id, { timeoutMs: SPEED.CALL_TIMEOUT_MS }), id)
+            )
+          )
+        : [];
+      const hits: AddressHit[] = input.partnerIds.map((id) => {
+        const p = profiles.find((x) => x.partnerId === id.trim());
+        const street = p?.address.street ?? input.street ?? "";
+        const houseNo = p?.address.houseNumber ?? undefined;
+        const who = p?.tenant.name ? `${p.tenant.name}, ` : "";
+        const where = p?.address.street
+          ? `${p.address.street}${houseNo ? ` ${houseNo}` : ""}${p.address.city ? `, ${p.address.postalCode ?? ""} ${p.address.city}` : ""}`
+          : "";
+        return {
+          street,
+          houseNo,
+          weNr: p?.unit.swenr ?? undefined,
+          mandantId: p?.mandant ?? undefined,
+          partnerId: id,
+          label: p && (who || where) ? `${who}${where}`.replace(/, $/, "") : `Partner ${id}`,
+          score: 1,
+          source: "seed",
+        };
+      });
       return okEnvelope(
-        { hits, partnerIds: input.partnerIds.slice(0, MAX_PARTNERS) },
         {
-          resolution: { source: "explicit_partner_ids", skippedCrosswalk: true },
+          hits,
+          partnerIds: input.partnerIds.slice(0, MAX_PARTNERS),
+          ...(input.withAddress ? { profiles } : {}),
+        },
+        {
+          resolution: { source: "explicit_partner_ids", skippedCrosswalk: true, withAddress: Boolean(input.withAddress) },
           warnings: [
             "partner_ids übergeben — Crosswalk/Adresssuche übersprungen. getPartnerId wurde nicht aufgerufen.",
+            ...(input.withAddress
+              ? profiles.flatMap((p) => p.warnings.map((w) => `${p.partnerId}: ${w}`))
+              : ["Tipp: withAddress:true liefert Mieter/Adresse/Einheit zu den partnerIds."]),
           ],
           raw_calls: tracker.calls,
         }

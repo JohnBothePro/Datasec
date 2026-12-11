@@ -3,6 +3,13 @@
  */
 import { readFileSync, existsSync } from "node:fs";
 import { resolve } from "node:path";
+import {
+  datasecIdentity,
+  getAuth,
+  noUserTokenError,
+  sharedTokenAllowed,
+  userTokenFor,
+} from "./auth.js";
 
 export type DatasecEnvName = "test" | "prod";
 
@@ -109,7 +116,24 @@ class SessionImpl implements DatasecSession {
     return BASES[this.env].ui;
   }
 
+  /**
+   * Token for the CURRENT request:
+   * 1. personal token of the authenticated API key (keys.json) for the active env
+   * 2. otherwise the server-wide token — only if the key may use it
+   *    (DATASEC_REQUIRE_USER_TOKEN=false, or sharedToken:true on the key)
+   */
   getToken(): string {
+    const auth = getAuth();
+    if (auth) {
+      const own = userTokenFor(auth.name, this.env);
+      if (own) return own;
+      if (!sharedTokenAllowed(auth)) throw noUserTokenError(auth, this.env);
+    }
+    return this.getSharedToken();
+  }
+
+  /** Server-wide token (DATASEC_TOKEN / DATASEC_TOKEN_FILE), ignoring request identity. */
+  getSharedToken(): string {
     if (!this._token) {
       throw new Error(
         "Datasec-Token nicht geladen. Setze DATASEC_TOKEN_FILE oder DATASEC_TOKEN. " +
@@ -163,10 +187,65 @@ class SessionImpl implements DatasecSession {
       restBase: this.restBase,
       soapEndpoint: this.soapEndpoint,
       uiBase: this.uiBase,
+      datasecIdentity: datasecIdentity(this.env),
       note:
         "Datasec ist nur aus dem Firmennetz / VPN (Johns PC) erreichbar. " +
         "Roh-Token wird nie ausgegeben.",
     };
+  }
+}
+
+/**
+ * Obtain a DOKU@WEB authToken for a user (API-Doku V1.7, Kap. 2.4):
+ * GET {restBase}auth/token with HTTP Basic auth. The token encodes login+password
+ * and stays valid until the password changes. The password is never stored.
+ */
+export async function fetchDatasecToken(
+  env: DatasecEnvName,
+  login: string,
+  password: string,
+  opts: { restBase?: string } = {}
+): Promise<{ ok: true; token: string } | { ok: false; error: string; httpStatus?: number }> {
+  const l = login.trim();
+  if (!l || !password) return { ok: false, error: "Login und Passwort erforderlich." };
+  const url = `${opts.restBase ?? BASES[env].rest}auth/token`;
+  const basic = Buffer.from(`${l}:${password}`, "utf8").toString("base64");
+  try {
+    const res = await fetch(url, {
+      method: "GET",
+      headers: { Authorization: `Basic ${basic}`, Accept: "application/json, text/plain, */*" },
+      signal: AbortSignal.timeout(20_000),
+    });
+    const text = (await res.text()).trim();
+    if (res.status === 401 || res.status === 403) {
+      return { ok: false, error: "DOKU@WEB: Login oder Passwort falsch (401/403).", httpStatus: res.status };
+    }
+    if (!res.ok) {
+      return { ok: false, error: `DOKU@WEB auth/token HTTP ${res.status}`, httpStatus: res.status };
+    }
+    let token = text;
+    // Some installations wrap the token in JSON
+    if (text.startsWith("{") || text.startsWith("\"")) {
+      try {
+        const j = JSON.parse(text) as unknown;
+        if (typeof j === "string") token = j;
+        else if (j && typeof j === "object") {
+          const o = j as Record<string, unknown>;
+          const cand = o.authtoken ?? o.authToken ?? o.token ?? o.TOKEN ?? o.AUTHTOKEN;
+          if (typeof cand === "string") token = cand;
+        }
+      } catch {
+        /* keep raw text */
+      }
+    }
+    token = token.replace(/^["']|["']$/g, "").trim();
+    if (!token || /\s|</.test(token) || token.length < 16) {
+      return { ok: false, error: "DOKU@WEB lieferte kein gültiges Token (unerwartete Antwort)." };
+    }
+    return { ok: true, token };
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    return { ok: false, error: `Datasec nicht erreichbar (VPN/Firmennetz?): ${msg}` };
   }
 }
 
@@ -176,9 +255,16 @@ export const session = new SessionImpl();
 /** Redact token from any string before returning to clients/logs. */
 export function redactSecrets(text: string, token?: string): string {
   let out = text;
-  const t = token ?? (session.tokenLoaded ? session.getToken() : "");
-  if (t) {
-    out = out.split(t).join("<TOKEN>");
+  const candidates = new Set<string>();
+  if (token) candidates.add(token);
+  try {
+    candidates.add(session.getToken());
+  } catch {
+    /* no token for this identity — nothing to redact */
+  }
+  if (session.tokenLoaded) candidates.add(session.getSharedToken());
+  for (const t of candidates) {
+    if (t) out = out.split(t).join("<TOKEN>");
   }
   // also scrub query/body patterns
   out = out.replace(/([?&]authtoken=)[^&\s"']+/gi, "$1<TOKEN>");

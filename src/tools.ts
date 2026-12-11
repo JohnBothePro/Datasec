@@ -20,6 +20,11 @@ import {
   registerHelperTools,
 } from "./helpers/register-helpers.js";
 import { ann } from "./tool-annotations.js";
+import { enrichTicketsWithAddress } from "./partner-address.js";
+import { buildAttachmentParam, renderMailtext, validateMailInput } from "./ticket-mail.js";
+import { IDENTITY_TOOL_NAMES, registerIdentityTools } from "./identity-tools.js";
+import { EXPORT_TOOL_NAMES, registerExportTools } from "./export-tools.js";
+import { withPostkorbGuard } from "./postkorb-guard.js";
 
 /** Page size for datasec_search_tickets. Runtime default is 10 in rest.searchTickets; no MCP max. */
 export const searchTicketsMaxSchema = z
@@ -181,6 +186,31 @@ export function registerTools(server: McpServer): void {
           .describe("Zusätzliche field_count-Filter"),
         sort: z.string().optional().describe("Sortierfeld (Default create_on)"),
         dir: z.enum(["asc", "desc"]).optional().describe("Sortierrichtung"),
+        withPartner: z
+          .boolean()
+          .optional()
+          .describe(
+            "Optional (Default false): je Treffer lesend REST ticket/{id} laden und partnerid, process, step, ticketmailbox ergänzen. Nur lesen. Für Bulk max ≤50 nutzen."
+          ),
+        detailConcurrency: z
+          .number()
+          .int()
+          .min(1)
+          .max(10)
+          .optional()
+          .describe("Parallelität für withPartner (Default 6, max 10)"),
+        withAddress: z
+          .boolean()
+          .optional()
+          .describe(
+            "Optional (Default false, impliziert withPartner): je Treffer Mieter (tenant), Objekt-Adresse (address), Einheit (unit: swenr/sgenr/smenr) und mandant ergänzen. Quelle: Stammdaten, sonst Hinweise aus Betreffzeilen der Ticket-/Akten-Anlagen (address.verified=false). Mit Cache; für Bulk max ≤50."
+          ),
+        compact: z
+          .boolean()
+          .optional()
+          .describe(
+            "Optional (Default false): nur ticketid, ticketnr, state, postkorb, category, keyword, subject, create_on, partnerid (ohne description) zurückgeben"
+          ),
       },
     },
     async (args) => {
@@ -200,6 +230,7 @@ export function registerTools(server: McpServer): void {
           if (!filters[i].con) filters[i].con = "AND";
         }
 
+        let addrStats: { profiles: number; withAddress: number } | undefined;
         const result = await rest.searchTickets({
           start: args.start,
           max: args.max,
@@ -207,10 +238,25 @@ export function registerTools(server: McpServer): void {
           dir: args.dir,
           filters,
         });
+        if (result.ok && args.withAddress) {
+          addrStats = await enrichTicketsWithAddress(result.tickets as never[], {
+            concurrency: Math.min(args.detailConcurrency ?? 6, 6),
+          });
+        } else if (result.ok && args.withPartner) {
+          await rest.enrichTicketsWithDetail(result.tickets, args.detailConcurrency ?? 6);
+        }
+        const out = args.compact ? rest.compactTickets(result.tickets) : result.tickets;
         return textResult({
           env: session.env,
           action: "search_tickets",
           ...result,
+          tickets: out,
+          ...(args.withPartner || args.withAddress
+            ? {
+                detailErrors: result.tickets.filter((t) => t._detailError).length,
+              }
+            : {}),
+          ...(addrStats ? { addressStats: addrStats } : {}),
         });
       } catch (e) {
         return textResult(
@@ -578,51 +624,134 @@ export function registerTools(server: McpServer): void {
     {
       annotations: ann.write(),
       description:
-        "Ticket-Mail senden — in der DOKU@WEB-API (Stand 2026-09) wurde keine Methode " +
-        "sendTicketMail/sendMail gefunden. Tool gibt klaren Stub-Hinweis zurück.",
+        "E-Mail aus einem Ticket versenden (SOAP Tickets.cfc sendTicketMail, API-Doku §2.5.2.23). " +
+        "Die Mail wird von Datasec im Ticket protokolliert; Firmenblock/Signatur hängt Datasec an. " +
+        "OHNE confirm:true wird NICHTS gesendet, es kommt nur eine Vorschau (Empfänger, Betreff, Text, env) zurück. " +
+        "Mit confirm:true wird über das Write-Gate gesendet. Nicht umkehrbar — vorher Vorschau dem Nutzer zeigen.",
       inputSchema: {
-        ticketnr: z.string().describe("Ticketnummer"),
-        to: z.string().optional().describe("Empfänger (falls Endpoint später verfügbar)"),
-        subject: z.string().optional().describe("Betreff"),
-        body: z.string().optional().describe("Mailtext"),
-        confirm: z.boolean().optional().describe("Muss true sein wenn Confirm-Gate aktiv"),
+        ticketnr: z.string().describe("Ticketnummer, z.B. 32-261204-00317"),
+        to: z
+          .union([z.string(), z.array(z.string())])
+          .describe("Empfänger: eine Adresse, Semikolon-/Komma-Liste oder Array"),
+        cc: z
+          .union([z.string(), z.array(z.string())])
+          .optional()
+          .describe("Optional CC (eine Adresse, Liste oder Array)"),
+        bcc: z
+          .union([z.string(), z.array(z.string())])
+          .optional()
+          .describe("Optional BCC (eine Adresse, Liste oder Array)"),
+        subject: z.string().describe("Betreff (sSubject)"),
+        body: z.string().describe("Mailtext (sMailtext)"),
+        bodyFormat: z
+          .enum(["text", "html"])
+          .optional()
+          .describe(
+            "text (Default): HTML-escapen, Zeilenumbrüche → <br>. html: body unverändert als HTML senden."
+          ),
+        attachments: z
+          .array(z.object({ collectid: z.string(), viewname: z.string() }))
+          .optional()
+          .describe("Optional: in DOKU@WEB archivierte Dokumente als Anhang (sAttachment)"),
+        confirm: z
+          .boolean()
+          .optional()
+          .describe("true = wirklich senden. Fehlt/false = nur Vorschau, nichts wird gesendet."),
       },
     },
-    async ({ ticketnr, to, subject, body, confirm }) => {
+    async ({ ticketnr, to, cc, bcc, subject, body, bodyFormat, attachments, confirm }) => {
       ensureAuthEnv();
-      const blocked = gateWrite(confirm);
-      if (blocked) return textResult({ ok: false, error: blocked }, true);
+      const v = validateMailInput({ ticketnr, to, cc, bcc, subject, body });
+      const mailtext = renderMailtext(body ?? "", bodyFormat ?? "text");
+      const attachment = buildAttachmentParam(attachments);
+      const summary = {
+        env: session.env,
+        action: "send_ticket_mail",
+        ticketnr,
+        to: v.to,
+        cc: v.cc,
+        bcc: v.bcc,
+        subject,
+        body,
+        bodyFormat: bodyFormat ?? "text",
+        attachments: attachments ?? [],
+      };
+      if (v.errors.length) {
+        return textResult({ ok: false, sent: false, ...summary, errors: v.errors }, true);
+      }
 
-      return textResult(
-        {
-          ok: false,
-          env: session.env,
-          action: "send_ticket_mail",
+      if (confirm !== true) {
+        // Preview only: never call Datasec. Report whether a confirmed call would pass the gate.
+        const wouldBlock = gateWrite(true);
+        return textResult({
+          ok: true,
+          preview: true,
+          sent: false,
+          ...summary,
+          mailtextAsSent: mailtext,
+          writeGate: wouldBlock ? { allowed: false, reason: wouldBlock } : { allowed: true },
+          hint:
+            "Nichts gesendet. Zum Senden denselben Aufruf mit confirm:true wiederholen " +
+            `(env=${session.env}).`,
+        });
+      }
+
+      const blocked = gateWrite(confirm);
+      if (blocked) return textResult({ ok: false, sent: false, ...summary, error: blocked }, true);
+
+      try {
+        const result = await soap.sendTicketMail({
           ticketnr,
-          requested: { to: to ?? null, subject: subject ?? null, bodyLength: body?.length ?? 0 },
-          error:
-            "Nicht verfügbar: In datasec_api.txt / datasec-api.txt gibt es keine Methode " +
-            "sendTicketMail oder sendMail am Tickets.cfc. Bitte Mail über die Datasec-UI senden " +
-            "oder Endpoint nachliefern.",
-          availableAlternatives: [
-            "forwardTicket (SOAP) — Weiterleitung, kein freier Mailversand",
-            "UI: Ticket öffnen → Mail-Funktion",
-          ],
-        },
-        true
-      );
+          receivers: v.to,
+          cc: v.cc,
+          bcc: v.bcc,
+          subject,
+          mailtext,
+          attachment,
+        });
+        const sent = result.ok && result.success === true;
+        return textResult(
+          {
+            ok: result.ok,
+            sent,
+            ...summary,
+            httpStatus: result.httpStatus,
+            success: result.success,
+            errorText: result.errorText,
+            infoText: result.infoText,
+            data: result.json,
+            returnText: result.json ? undefined : result.returnText,
+            ...(result.ok && result.success !== true
+              ? {
+                  warning:
+                    "Datasec hat kein SUCCESS=true geliefert. Versand unklar — im Ticket prüfen, NICHT blind wiederholen.",
+                }
+              : {}),
+          },
+          !sent
+        );
+      } catch (e) {
+        return textResult(
+          { ok: false, sent: false, ...summary, error: e instanceof Error ? e.message : String(e) },
+          true
+        );
+      }
     }
   );
 
   registerExtendedTools(server);
   registerHelperTools(server);
+  registerIdentityTools(server);
+  registerExportTools(server);
 }
 
 export function createDatasecServer(): McpServer {
   const server = new McpServer({
     name: "datasec-mcp",
-    version: "1.0.0",
+    version: "1.1.0",
   });
+  // Postkorb blocklist (keys.json blockedPostkoerbe) wraps every tool handler.
+  withPostkorbGuard(server);
   registerTools(server);
   return server;
 }
@@ -646,4 +775,6 @@ export const TOOL_NAMES = [
   ...CORE_TOOL_NAMES,
   ...EXTENDED_TOOL_NAMES,
   ...HELPER_TOOL_NAMES,
+  ...IDENTITY_TOOL_NAMES,
+  ...EXPORT_TOOL_NAMES,
 ];

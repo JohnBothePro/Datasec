@@ -358,6 +358,36 @@ export async function forwardTicket(
   });
 }
 
+/**
+ * API-Doku §2.5.2.23 „E-Mail zu einem Ticket versenden“ — Tickets.cfc, Methode sendTicketMail.
+ * Pflicht: authToken, sTicketnr, lsReceiver (Semikolon-Liste), sSubject, sMailtext (HTML erlaubt).
+ * Optional: lsReceiverCC, lsReceiverBCC, sAttachment ([{"collectid":"…","viewname":"…"}]).
+ * Rückgabe: JSON mit SUCCESS=true bzw. SUCCESS=false + ERRORTEXT.
+ */
+export async function sendTicketMail(opts: {
+  ticketnr: string;
+  receivers: string[];
+  cc?: string[];
+  bcc?: string[];
+  subject: string;
+  mailtext: string;
+  attachment?: string;
+}): Promise<SoapResult> {
+  return soapMethod(
+    "sendTicketMail",
+    {
+      sTicketnr: opts.ticketnr,
+      lsReceiver: opts.receivers.join(";"),
+      lsReceiverCC: (opts.cc ?? []).join(";"),
+      lsReceiverBCC: (opts.bcc ?? []).join(";"),
+      sSubject: opts.subject,
+      sMailtext: opts.mailtext,
+      sAttachment: opts.attachment ?? "",
+    },
+    { timeoutMs: 120_000 }
+  );
+}
+
 export async function doTicketProcessAction(
   ticketnr: string,
   buttonId: string,
