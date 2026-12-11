@@ -26,7 +26,8 @@ import {
   resolvePlace,
   type ResolvePlaceInput,
 } from "./resolve-place.js";
-import { SPEED, budgetExpired, clampResults } from "./speed.js";
+import { SPEED, budgetExpired, clampResults, remainingBudget, withTimeout } from "./speed.js";
+import { enrichTicketsWithAddress } from "../partner-address.js";
 
 export const MAX_SEARCH_CALLS = SPEED.MAX_SEARCH_CALLS;
 
@@ -456,6 +457,16 @@ export async function findTickets(
 
     collected.sort(sortTickets);
     const tickets = collected.slice(0, limit);
+
+    if (input.withAddress && tickets.length) {
+      const r = await withTimeout(
+        tracker.track("partner_profile", () => enrichTicketsWithAddress(tickets as never[], { concurrency: 4 })),
+        Math.max(3_000, remainingBudget(startedAt)),
+        () => null
+      );
+      if (!r) warnings.push("withAddress: Zeitbudget erreicht — Adressen nur teilweise ergänzt.");
+      else if (r.withAddress < r.profiles) warnings.push(`withAddress: für ${r.profiles - r.withAddress} von ${r.profiles} Partnern keine Adresse (Stammdaten fehlgeschlagen, keine Dokument-Hinweise).`);
+    }
 
     return okEnvelope(
       { tickets, jobs },

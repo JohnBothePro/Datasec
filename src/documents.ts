@@ -4,6 +4,7 @@
 import { session, redactSecrets, soapEndpointFor, xmlEscape } from "./client.js";
 import { soapCall, type SoapResult } from "./soap.js";
 import type { RestFilter } from "./rest.js";
+import { streamToFile, type DownloadResult } from "./archive/download.js";
 import {
   DEFAULT_MAX_TEXT_CHARS,
   extractPdfText,
@@ -249,6 +250,21 @@ export async function getDocument(opts: {
     maxTextChars: opts.maxTextChars,
     timeoutMs: opts.timeoutMs,
   });
+}
+
+/** Dokument als Binärdatei direkt auf die Platte streamen (Archiv-Export; nur lesend). */
+export async function downloadDocumentToFile(opts: {
+  documentType: string;
+  indexField: string;
+  indexValue: string;
+  destPath: string;
+  idleTimeoutMs?: number;
+  maxMs?: number;
+}): Promise<DownloadResult> {
+  const token = session.getToken();
+  const path = `documents/${encodeURIComponent(opts.documentType)}/${encodeURIComponent(opts.indexField)}/${encodeURIComponent(opts.indexValue)}`;
+  const url = `${session.restBase}${path}?${buildQuery({ authtoken: token })}`;
+  return streamToFile({ url, destPath: opts.destPath, idleTimeoutMs: opts.idleTimeoutMs, maxMs: opts.maxMs, redact: (s) => redactSecrets(s, token) });
 }
 
 /** §2.5.1.2 updateIndexValues2 */
