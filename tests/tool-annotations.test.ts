@@ -30,13 +30,19 @@ const WRITE_TOOLS = new Set<string>([
   "datasec_h_create_ticket",
   "datasec_h_add_note",
   "datasec_h_set_state",
+  "datasec_h_forward",
+  "datasec_h_attach_document",
+  "datasec_h_send_mail",
+  "datasec_connect_account",
+  "datasec_disconnect_account",
+  "datasec_admin_revoke_identity",
 ]);
 
 /** Safety net: a new create/update/set/… tool omitted from WRITE_TOOLS must fail CI. */
 function looksLikeWriteName(name: string): boolean {
   const short = name.replace(/^datasec_/, "");
   if (short === "h_ask") return true;
-  return /(?:^|_)(?:create|update|set|link|forward|archive|press|send|insert|add_note|mark_document_read)(?:_|$)/.test(
+  return /(?:^|_)(?:create|update|set|link|forward|archive|press|send|insert|attach|upload|connect|disconnect|revoke|add_note|mark_document_read)(?:_|$)/.test(
     short
   );
 }

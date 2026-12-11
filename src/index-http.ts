@@ -18,13 +18,20 @@ import {
   allowAnon,
   authConfigured,
   authPublic,
+  datasecIdentity,
   extractTokenFromHeaders,
   getKeysFilePath,
   loadKeys,
+  getSkippedKeyEntries,
+  requireUserToken,
   resolveKey,
   runWithAuth,
   type AuthContext,
 } from "./auth.js";
+import { connectAccount } from "./identity-tools.js";
+import { connectPageHtml, connectResultHtml } from "./connect-page.js";
+import { startWatcher } from "./ticket-watch.js";
+import { startArchiveScheduler } from "./archive/start.js";
 
 const PORT = Number(process.env.PORT ?? 8788);
 const HOST = process.env.HOST ?? "0.0.0.0";
@@ -74,9 +81,29 @@ function unauthorized(res: Response, message: string): void {
   });
 }
 
+/** Simple per-IP limiter for /connect (brute-force protection). */
+const connectAttempts = new Map<string, { n: number; until: number }>();
+const CONNECT_MAX = 5;
+const CONNECT_WINDOW_MS = 15 * 60_000;
+
+function connectLimited(ip: string): boolean {
+  const now = Date.now();
+  const e = connectAttempts.get(ip);
+  if (!e || e.until < now) {
+    connectAttempts.set(ip, { n: 1, until: now + CONNECT_WINDOW_MS });
+    return false;
+  }
+  e.n += 1;
+  return e.n > CONNECT_MAX;
+}
+
+function clientIp(req: Request): string {
+  return String(req.headers["cf-connecting-ip"] ?? req.socket.remoteAddress ?? "");
+}
+
 function apiKeyGate(req: Request, res: Response, next: NextFunction): void {
-  // /health handled separately (partial info without key)
-  if (req.path === "/health") {
+  // /health handled separately (partial info without key); /connect carries the key in the form
+  if (req.path === "/health" || req.path === "/connect") {
     next();
     return;
   }
@@ -150,9 +177,11 @@ function withRequestAuth(
     } finally {
       if (bodyType === "tools/call" || tool !== "-") {
         const durationMs = Date.now() - t0;
+        const id = datasecIdentity(session.env, ctx);
         accessLog(
           `[datasec-mcp] diag timing path=${req.path} bodyType=${bodyType} ` +
-            `tool=${tool} durationMs=${durationMs} key=${ctx?.name ?? "-"}`
+            `tool=${tool} durationMs=${durationMs} key=${ctx?.name ?? "-"} ` +
+            `dsUser=${id.source}${id.login ? `:${id.login}` : ""} env=${session.env}`
         );
       }
     }
@@ -165,6 +194,7 @@ async function main(): Promise<void> {
 
   const app = express();
   app.use(express.json({ limit: "4mb" }));
+  app.use("/connect", express.urlencoded({ extended: false, limit: "16kb" }));
 
   // diag: log who hits /mcp (no secrets)
   app.use((req, _res, next) => {
@@ -205,11 +235,68 @@ async function main(): Promise<void> {
       authRequired: authConfigured() || !allowAnon(),
       keysFile: getKeysFilePath(),
       keyCount: loadKeys().length,
+      skippedKeyEntries: getSkippedKeyEntries(),
+      requireUserToken: requireUserToken(),
+      userTokenKeys: loadKeys().filter((k) => k.datasecToken || k.datasecTokens || k.datasecTokenFile).length,
     };
     if (ctx) {
       body.auth = authPublic(ctx);
+      body.datasecIdentity = datasecIdentity(session.env, ctx);
     }
     res.json(body);
+  });
+
+  // ── /connect: Mitarbeiter verbindet sein DOKU@WEB-Konto mit seinem API-Key ──
+  app.get("/connect", (_req, res) => {
+    res.type("html").send(connectPageHtml());
+  });
+
+  app.post("/connect", (req, res) => {
+    void (async () => {
+      const ip = clientIp(req);
+      if (connectLimited(ip)) {
+        accessLog(`[datasec-mcp] connect RATE-LIMIT ip=${ip}`);
+        res.status(429).type("html").send(
+          connectResultHtml(false, "Zu viele Versuche. Bitte in 15 Minuten erneut probieren.")
+        );
+        return;
+      }
+      const b = (req.body ?? {}) as Record<string, string | undefined>;
+      const apiKey = String(b.apiKey ?? "").trim();
+      const login = String(b.login ?? "").trim();
+      const password = String(b.password ?? "");
+      const envRaw = String(b.env ?? "all").trim().toLowerCase();
+      const env = envRaw === "prod" || envRaw === "test" ? envRaw : "all";
+      const ctx = resolveKey(apiKey);
+      if (!ctx || ctx.fromEnvFallback) {
+        accessLog(`[datasec-mcp] connect FAIL ip=${ip} reason=unknown_key`);
+        res.status(401).type("html").send(
+          connectResultHtml(false, "API-Key unbekannt. Bitte den persönlichen Datasec-Connector-Key verwenden.")
+        );
+        return;
+      }
+      if (!login || !password) {
+        res.status(400).type("html").send(connectResultHtml(false, "Login und Passwort sind Pflichtfelder."));
+        return;
+      }
+      const r = await connectAccount({ keyName: ctx.name, login, password, env });
+      if (!r.ok) {
+        accessLog(`[datasec-mcp] connect FAIL ip=${ip} key=${ctx.name} login=${login} reason=${r.error}`);
+        res.status(400).type("html").send(connectResultHtml(false, r.error));
+        return;
+      }
+      accessLog(`[datasec-mcp] connect OK ip=${ip} key=${ctx.name} login=${login} env=${env}`);
+      res.type("html").send(
+        connectResultHtml(
+          true,
+          `DOKU@WEB-Konto „${login}“ ist jetzt mit dem Key „${ctx.name}“ verbunden (${env === "all" ? "test + prod" : env}). ` +
+            "Du kannst das Fenster schließen – in Claude ist nichts weiter zu tun."
+        )
+      );
+    })().catch((e) => {
+      console.error("[datasec-mcp] connect error:", e instanceof Error ? e.message : e);
+      if (!res.headersSent) res.status(500).type("html").send(connectResultHtml(false, "Interner Fehler."));
+    });
   });
 
   // Streamable HTTP (modern)
@@ -343,6 +430,16 @@ async function main(): Promise<void> {
   });
 
   app.listen(PORT, HOST, () => {
+    try {
+      startWatcher();
+    } catch (e) {
+      console.error(`[datasec-watch] Start fehlgeschlagen: ${e instanceof Error ? e.message : String(e)}`);
+    }
+    try {
+      startArchiveScheduler();
+    } catch (e) {
+      console.error(`[archiv] Start fehlgeschlagen: ${e instanceof Error ? e.message : String(e)}`);
+    }
     const keysPath = getKeysFilePath();
     const n = loadKeys().length;
     const mode = authConfigured()
@@ -354,8 +451,9 @@ async function main(): Promise<void> {
         : "deny-all";
     console.error(
       `[datasec-mcp] HTTP listening http://${HOST}:${PORT}/mcp ` +
-        `(SSE /sse) env=${session.env} tokenLoaded=${session.tokenLoaded} ` +
-        `writes=${session.writesEnabled} helpers=${helpersEnabled()} auth=${mode}`
+        `(SSE /sse, connect /connect) env=${session.env} tokenLoaded=${session.tokenLoaded} ` +
+        `writes=${session.writesEnabled} helpers=${helpersEnabled()} auth=${mode} ` +
+        `requireUserToken=${requireUserToken()}`
     );
   });
 }

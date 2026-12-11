@@ -13,6 +13,7 @@ import {
 import { findTickets } from "./find-tickets.js";
 import { resolvePlace, type ResolvePlaceInput } from "./resolve-place.js";
 import { SPEED } from "./speed.js";
+import { getPartnerProfile } from "../partner-address.js";
 
 export type PartnerInclude =
   | "base"
@@ -110,11 +111,31 @@ export async function partnerContext(
     if (include.has("base") && partnerId) {
       extras.push(
         (async () => {
-          const r = await tracker.track("get_partner_base_data", () =>
-            stammdaten.getPartnerMasterdata(partnerId!, { timeoutMs: t })
+          // Stammdaten + Fallback (Dokument-Betreffzeilen) + Cache. Masterdata-Ausfall kostet dank Circuit-Breaker keine Zeit.
+          const prof = await tracker.track("partner_profile", () =>
+            getPartnerProfile(partnerId!, { timeoutMs: t, includeRaw: true })
           );
-          sections.base = { ok: r.ok, errorText: r.errorText, data: r.json };
-          if (!r.ok) warnings.push(`Stammdaten: ${r.errorText ?? "Fehler / Timeout"}`);
+          sections.base = {
+            ok: prof.masterdata.ok,
+            errorText: prof.masterdata.errorText ?? prof.masterdata.skipped,
+            data: prof.masterdata.data ?? null,
+          };
+          sections.profile = {
+            partnerId: prof.partnerId,
+            mandant: prof.mandant,
+            unit: prof.unit,
+            tenant: prof.tenant,
+            address: prof.address,
+            hints: prof.hints,
+            cache: prof.cache,
+            elapsedMs: prof.elapsedMs,
+          };
+          if (!prof.masterdata.ok) {
+            warnings.push(
+              `Stammdaten (getPartnerMasterdata): ${prof.masterdata.errorText ?? prof.masterdata.skipped ?? "Fehler / Timeout"} — profile aus Dokument-Hinweisen.`
+            );
+          }
+          warnings.push(...prof.warnings);
         })()
       );
     }

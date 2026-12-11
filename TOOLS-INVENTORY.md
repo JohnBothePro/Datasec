@@ -17,7 +17,7 @@ Existing core tools kept and not broken.
 | datasec_add_note | 2.5.2.7 | done | addTicketNote |
 | datasec_set_state | 2.5.2.13 | done | setTicketState |
 | datasec_link_tickets | 2.5.2.14 | done | linkTicketToTicket |
-| datasec_send_ticket_mail | — | **stub** | not in API V1.7 docs |
+| datasec_send_ticket_mail | 2.5.2.23 | done | SOAP sendTicketMail (V1.9). Vorschau ohne confirm |
 | datasec_get_document | 2.5.1.1 | done | REST documents/…; default format=text (pdftotext), binary on demand |
 | datasec_update_document | 2.5.1.2 | done | updateIndexValues2 |
 | datasec_archive_document_soap | 2.5.1.3 | done | insertDoc2_1 |
@@ -68,11 +68,12 @@ Existing core tools kept and not broken.
 |--|--|
 | Core (pre-existing) | 11 |
 | Newly added | 43 |
-| **Total tools** | **54** |
+| **Total tools (Roh, Stand API-Inventar)** | **54** |
 | Real implementations | 52 |
-| Stubs | 2 (`datasec_send_ticket_mail`, `datasec_sso_status`) |
+| Stubs | 1 (`datasec_sso_status`). `datasec_send_ticket_mail` ist seit V1.9 §2.5.2.23 echt |
+| L1-Helfer inkl. DataSec-Steuer | 18 (`h_send_mail` sendet über SOAP sendTicketMail, Vorschau ohne confirm) |
 
-Among newly added: 42 real + 1 stub (`datasec_sso_status`). Pre-existing stub `datasec_send_ticket_mail` kept.
+Among newly added: 42 real + 1 stub (`datasec_sso_status`). `datasec_send_ticket_mail` ist implementiert (SOAP sendTicketMail §2.5.2.23).
 
 Write tools use `gateWrite` / `confirm`. Deep-link `includeAuthToken=true` requires **admin + confirm**; responses prefer redacted URL unless admin explicitly requested token.
 
@@ -92,6 +93,13 @@ Feature flag `DATASEC_HELPERS_ENABLED` (default true). Details: `docs/HELPERS.md
 | datasec_h_news | done | Newsticker (eine SOAP-Suche) |
 | datasec_h_create_ticket | done | Preview ohne confirm; Gate bei confirm |
 | datasec_h_add_note | done | Preview ohne confirm; Gate bei confirm |
-| datasec_h_set_state | done | Preview ohne confirm; Gate bei confirm |
+| datasec_h_set_state | done | Preview ohne confirm; Gate bei confirm; optionales `env` |
+| datasec_h_inbox | done | Mandanten-Dashboard, Delta, Paging, Buckets. `env` Pflicht. Siehe `docs/DATASEC-STEUER.md` |
+| datasec_h_dossier | done | Ein Ticket inkl. Notizen, gefilterter Historie, Anlagen-Index |
+| datasec_h_craftsman | done | Handwerker: Frist nur wenn Feld/Notiz, sonst null |
+| datasec_h_attachment | done | PDF Text (Default) / Datei. TICKETARCHIV gesperrt |
+| datasec_h_forward | done | Weiterleitung Login. Preview ohne confirm |
+| datasec_h_attach_document | done | Upload TICKETANLAGEN. Preview ohne Bytes |
+| datasec_h_send_mail | done | SOAP sendTicketMail §2.5.2.23. Ohne confirm nur Vorschau. Fehlt SUCCESS: Versand unklar, nicht wiederholen |
 
-Raw-only gaps (bewusst): Prozess-Buttons/Felder, forward/link/master, Dokument-Writes, App-User/GP/EED, Deeplinks — siehe `docs/HELPERS.md`.
+Raw-only gaps (bewusst): Prozess-Buttons/Felder, link/master, Dokument-Index-Update, App-User/GP/EED, Deeplinks. Forward, Ticket-Upload und Ticketmail haben Steuer-Helfer (`h_forward`, `h_attach_document`, `h_send_mail`). Siehe `docs/HELPERS.md` und `docs/DATASEC-STEUER.md`.

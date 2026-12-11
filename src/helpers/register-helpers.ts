@@ -22,6 +22,7 @@ import {
   createTicketGuided,
   setStateGuided,
 } from "./write-guided.js";
+import { registerSteerTools } from "./steer-register.js";
 import { ann } from "../tool-annotations.js";
 
 export const HELPER_TOOL_NAMES = [
@@ -36,6 +37,13 @@ export const HELPER_TOOL_NAMES = [
   "datasec_h_create_ticket",
   "datasec_h_add_note",
   "datasec_h_set_state",
+  "datasec_h_inbox",
+  "datasec_h_dossier",
+  "datasec_h_craftsman",
+  "datasec_h_attachment",
+  "datasec_h_forward",
+  "datasec_h_attach_document",
+  "datasec_h_send_mail",
 ] as const;
 
 const includeBriefing = z
@@ -118,6 +126,7 @@ export function registerHelperTools(server: McpServer): boolean {
         "Optionaler Seed nur Override/Bootstrap. Mehrere Treffer → ambiguities[], kein stilles Picken. " +
         "API-Fehler = Warnung + Teilresultat. getPartnerId ist keine Adresssuche. Straße nie KEYWORD. " +
         "Mandant ohne Objekt: PARTNERID-Prefix {mandant}. (explizite Warnung). " +
+        "partnerIds + withAddress:true → Mieter/Adresse/Einheit/Mandant je Partner (profiles[]). " +
         "Antwort compact; debug:true für raw_calls.",
       inputSchema: {
         query: z.string().optional().describe("Freitext mit Straße/Hausnr"),
@@ -134,6 +143,12 @@ export function registerHelperTools(server: McpServer): boolean {
           .boolean()
           .optional()
           .describe("Alias für liveResolve (älterer Name)"),
+        withAddress: z
+          .boolean()
+          .optional()
+          .describe(
+            "Default false. true = Mieter, Adresse (Straße/Hausnr/PLZ/Ort), Einheit (SWENR/SGENR/SMENR) und Mandant zu den Partnern/Treffern ergänzen (Stammdaten, sonst Hinweise aus Betreffzeilen, mit Cache; address.verified zeigt die Qualität)."
+          ),
         debug: z.boolean().optional(),
       },
     },
@@ -158,7 +173,8 @@ export function registerHelperTools(server: McpServer): boolean {
         "Tickets zu Adresse/Mandant/Thema (seconds-latency: max 10 Treffer, max 4 Partner, max 4 parallele Suchen, 8s Timeout). " +
         "Adresse live aus Datasec (nur existierende Indexfelder), dann PARTNERID + KEYWORD/SUBJECT. " +
         "Thema Mängel: live KEYWORDs mit CATEGORY=Mängel (nie KEYWORD=Mängel ohne Katalog-Treffer). " +
-        "Eine Strategie: Partner-IDs ODER Mandant-Prefix, nie beides. Straße niemals KEYWORD.",
+        "Eine Strategie: Partner-IDs ODER Mandant-Prefix, nie beides. Straße niemals KEYWORD. " +
+        "withAddress:true ergänzt je Ticket address/tenant/unit/mandant (Stammdaten, sonst Dokument-Hinweise, Cache).",
       inputSchema: {
         query: z.string().optional(),
         mandant: z.string().optional(),
@@ -183,6 +199,12 @@ export function registerHelperTools(server: McpServer): boolean {
           .boolean()
           .optional()
           .describe("Alias für liveResolve"),
+        withAddress: z
+          .boolean()
+          .optional()
+          .describe(
+            "Default false. true = Mieter, Adresse (Straße/Hausnr/PLZ/Ort), Einheit (SWENR/SGENR/SMENR) und Mandant zu den Partnern/Treffern ergänzen (Stammdaten, sonst Hinweise aus Betreffzeilen, mit Cache; address.verified zeigt die Qualität)."
+          ),
         debug: z.boolean().optional().describe("Default false: compact envelope"),
       },
     },
@@ -258,7 +280,8 @@ export function registerHelperTools(server: McpServer): boolean {
     {
       annotations: ann.read(),
       description:
-        "LIGHT default: nur Stammdaten (base). " +
+        "LIGHT default: nur Stammdaten (base). Liefert zusätzlich profile {tenant, address, unit, mandant}: " +
+        "aus getPartnerMasterdata, bei Datasec-Fehler aus Betreffzeilen der Akten-/Ticket-Anlagen (address.verified=false), mit Cache. " +
         "extended/contracts/open_tickets/Schäden nur bei explizitem include — kein Auto-Chain. " +
         "Adresse live aus Datasec, nicht getPartnerId. Mehrere Partner → ambiguities[]. Seconds-latency.",
       inputSchema: {
@@ -380,6 +403,10 @@ export function registerHelperTools(server: McpServer): boolean {
         street: z.string().optional(),
         houseNumbers: houseNumbersSchema,
         confirm: z.boolean().optional(),
+        env: z
+          .enum(["test", "prod"])
+          .optional()
+          .describe("Optional. Wenn gesetzt, schaltet die Session vor dem Schreiben. Sonst DATASEC_ENV."),
       },
     },
     async (args) => {
@@ -406,6 +433,7 @@ export function registerHelperTools(server: McpServer): boolean {
         note: z.string().min(1),
         checkDuplicates: z.boolean().optional(),
         confirm: z.boolean().optional(),
+        env: z.enum(["test", "prod"]).optional().describe("Optional. Wenn gesetzt, Session wechseln."),
       },
     },
     async (args) => {
@@ -433,6 +461,7 @@ export function registerHelperTools(server: McpServer): boolean {
         notice: z.string().optional(),
         param: z.string().optional(),
         confirm: z.boolean().optional(),
+        env: z.enum(["test", "prod"]).optional().describe("Optional. Wenn gesetzt, Session wechseln."),
       },
     },
     async (args) => {
@@ -447,6 +476,8 @@ export function registerHelperTools(server: McpServer): boolean {
       }
     }
   );
+
+  registerSteerTools(server);
 
   console.error(
     `[datasec-mcp] helpers enabled: ${HELPER_TOOL_NAMES.join(", ")}`

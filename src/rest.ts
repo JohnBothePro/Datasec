@@ -262,3 +262,72 @@ export async function getTicketDetail(
     clearTimeout(timer);
   }
 }
+
+/** Fields kept by compact mode (no description / free text with contact data). */
+export const COMPACT_TICKET_FIELDS = [
+  "ticketid",
+  "ticketnr",
+  "state",
+  "postkorb",
+  "category",
+  "keyword",
+  "subject",
+  "create_on",
+  "update_on",
+  "search_type",
+  "partnerid",
+  "process",
+  "step",
+  "address",
+  "tenant",
+  "unit",
+  "mandant",
+  "_detailError",
+] as const;
+
+export function compactTickets(tickets: TicketSummary[]): TicketSummary[] {
+  return tickets.map((t) => {
+    const o: TicketSummary = {};
+    for (const k of COMPACT_TICKET_FIELDS) {
+      if (t[k] !== undefined) o[k] = t[k];
+    }
+    return o;
+  });
+}
+
+/**
+ * Read-only enrichment: load REST ticket/{id} per ticket (bounded concurrency)
+ * and merge partnerid / process / step / ticketmailbox / priority. Mutates in place.
+ */
+export async function enrichTicketsWithDetail(
+  tickets: TicketSummary[],
+  concurrency = 6,
+  detailFn: typeof getTicketDetail = getTicketDetail
+): Promise<void> {
+  const keys = ["partnerid", "process", "step", "ticketmailbox", "priority"];
+  let idx = 0;
+  const worker = async () => {
+    while (idx < tickets.length) {
+      const t = tickets[idx++];
+      if (!t.ticketid) {
+        t._detailError = "no ticketid";
+        continue;
+      }
+      try {
+        const d = await detailFn(t.ticketid, { timeoutMs: 30_000 });
+        if (d.ok && d.ticket) {
+          for (const k of keys) {
+            if (d.ticket[k] !== undefined) t[k] = d.ticket[k];
+          }
+          if (t.partnerid === undefined) t.partnerid = "";
+        } else {
+          t._detailError = d.error ?? "detail failed";
+        }
+      } catch (e) {
+        t._detailError = e instanceof Error ? e.message : String(e);
+      }
+    }
+  };
+  const n = Math.max(1, Math.min(10, concurrency, tickets.length || 1));
+  await Promise.all(Array.from({ length: n }, worker));
+}
