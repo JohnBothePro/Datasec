@@ -5,6 +5,7 @@ import { session, redactSecrets, soapEndpointFor, xmlEscape } from "./client.js"
 import { soapCall, type SoapResult } from "./soap.js";
 import type { RestFilter } from "./rest.js";
 import { streamToFile, type DownloadResult } from "./archive/download.js";
+import { isBinaryContentType } from "./content-type.js";
 import {
   DEFAULT_MAX_TEXT_CHARS,
   extractPdfText,
@@ -70,10 +71,7 @@ async function restGet(
     const res = await fetch(url, { method: "GET", signal: controller.signal });
     const ct = res.headers.get("content-type");
     const buf = Buffer.from(await res.arrayBuffer());
-    const binaryHint =
-      !!ct &&
-      (/application\/(pdf|x-dw-zip|octet-stream|zip)/i.test(ct) ||
-        (!/xml|json|text|javascript/i.test(ct) && !ct.includes("html")));
+    const binaryHint = isBinaryContentType(ct);
     if (!res.ok) {
       const text = redactSecrets(buf.toString("utf8"), token);
       return {

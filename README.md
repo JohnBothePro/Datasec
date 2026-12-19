@@ -173,6 +173,9 @@ Oder HTTP-Transport auf `http://127.0.0.1:8788/mcp`.
 | `DATASEC_ADDRESS_CACHE_PATH` | `data/address-crosswalk.json` | Writable Auto-Adresse-Cache (TTL 24h; Seed optional) |
 | `PORT` | `8788` | HTTP-Port |
 | `HOST` | `0.0.0.0` | HTTP-Bind |
+| `MCP_SESSION_IDLE_TTL_MS` | `1800000` (30 min) | HTTP-MCP-Session ohne Request schließen |
+| `MCP_MAX_SESSIONS` | `128` | Max. gleichzeitige HTTP-MCP-Sessions; älteste idle Session wird entfernt |
+| `MCP_SESSION_SWEEP_INTERVAL_MS` | `60000` | Intervall der Idle-Session-Bereinigung |
 | `MCP_API_KEY` | — | Fallback-Key (admin, envs test+prod), wenn nicht in keys.json |
 | `MCP_KEYS_FILE` | (auto: `keys.json` neben App / DATASEC-Desk) | Pfad zur Multi-Key-Datei |
 | `MCP_ALLOW_ANON` | `false` | Wenn true: HTTP ohne Key erlauben (Default deny) |
