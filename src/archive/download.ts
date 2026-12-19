@@ -6,7 +6,10 @@
 import { createWriteStream } from "node:fs";
 import { rename, unlink } from "node:fs/promises";
 import { createHash } from "node:crypto";
+import { isBinaryContentType } from "../content-type.js";
 import { QuickXorHash } from "./quickxor.js";
+
+export { isBinaryContentType };
 
 export interface DownloadResult {
   ok: boolean;
@@ -20,10 +23,6 @@ export interface DownloadResult {
   text?: string;
   error?: string;
   ms: number;
-}
-
-export function isBinaryContentType(ct: string | null): boolean {
-  return !!ct && (/application\/(pdf|x-dw-zip|octet-stream|zip)/i.test(ct) || (!/xml|json|text|javascript/i.test(ct) && !ct.includes("html")));
 }
 
 export async function streamToFile(o: {

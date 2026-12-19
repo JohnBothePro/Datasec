@@ -10,9 +10,11 @@ import { join } from "node:path";
 import express, { type Request, type Response, type NextFunction } from "express";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { SSEServerTransport } from "@modelcontextprotocol/sdk/server/sse.js";
+import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { isInitializeRequest } from "@modelcontextprotocol/sdk/types.js";
 import { createDatasecServer } from "./tools.js";
 import { session } from "./client.js";
+import { SessionRegistry, readSessionLimits } from "./http-sessions.js";
 import { helpersEnabled } from "./helpers/envelope.js";
 import {
   allowAnon,
@@ -38,10 +40,16 @@ const HOST = process.env.HOST ?? "0.0.0.0";
 const ACCESS_LOG = join(process.cwd(), "mcp-access.log");
 
 type AnyTransport = StreamableHTTPServerTransport | SSEServerTransport;
-const transports: Record<string, AnyTransport> = {};
+const sessionLimits = readSessionLimits();
+const sessions = new SessionRegistry<AnyTransport, McpServer>(sessionLimits);
 
 /** Optional mcp-session-id → key name (for logging; never stores secret). */
 const sessionKeyNames: Record<string, string> = {};
+
+function transportOf(sessionId: string | undefined): AnyTransport | undefined {
+  if (!sessionId) return undefined;
+  return sessions.get(sessionId)?.transport;
+}
 
 declare global {
   namespace Express {
@@ -232,6 +240,9 @@ async function main(): Promise<void> {
       tokenLoaded: session.tokenLoaded,
       writesEnabled: session.writesEnabled,
       helpersEnabled: helpersEnabled(),
+      httpSessions: sessions.size,
+      sessionIdleTtlMs: sessionLimits.idleTtlMs,
+      maxSessions: sessionLimits.maxSessions,
       authRequired: authConfigured() || !allowAnon(),
       keysFile: getKeysFilePath(),
       keyCount: loadKeys().length,
@@ -305,8 +316,8 @@ async function main(): Promise<void> {
       const sessionId = req.headers["mcp-session-id"] as string | undefined;
       let transport: StreamableHTTPServerTransport;
 
-      if (sessionId && transports[sessionId]) {
-        const existing = transports[sessionId];
+      if (sessionId && sessions.get(sessionId)) {
+        const existing = transportOf(sessionId);
         if (!(existing instanceof StreamableHTTPServerTransport)) {
           res.status(400).json({
             jsonrpc: "2.0",
@@ -319,13 +330,14 @@ async function main(): Promise<void> {
           });
           return;
         }
+        sessions.touch(sessionId);
         transport = existing;
         if (req.datasecAuth && sessionId) {
           sessionKeyNames[sessionId] = req.datasecAuth.name;
         }
       } else if (
         sessionId &&
-        !transports[sessionId] &&
+        !sessions.get(sessionId) &&
         !(req.method === "POST" && isInitializeRequest(req.body))
       ) {
         const { bodyType, tool } = bodyMeta(req.body);
@@ -347,14 +359,16 @@ async function main(): Promise<void> {
         });
         return;
       } else if (
-        (!sessionId || !transports[sessionId]) &&
+        (!sessionId || !sessions.get(sessionId)) &&
         req.method === "POST" &&
         isInitializeRequest(req.body)
       ) {
+        await sessions.prepareForNewSession();
+        const server = createDatasecServer();
         transport = new StreamableHTTPServerTransport({
           sessionIdGenerator: () => randomUUID(),
           onsessioninitialized: (sid) => {
-            transports[sid] = transport;
+            sessions.register(sid, transport, server);
             if (req.datasecAuth) {
               sessionKeyNames[sid] = req.datasecAuth.name;
               console.error(
@@ -365,10 +379,9 @@ async function main(): Promise<void> {
         });
         transport.onclose = () => {
           const sid = transport.sessionId;
-          if (sid && transports[sid]) delete transports[sid];
+          if (sid) void sessions.remove(sid);
           if (sid && sessionKeyNames[sid]) delete sessionKeyNames[sid];
         };
-        const server = createDatasecServer();
         await server.connect(transport);
       } else {
         res.status(400).json({
@@ -390,7 +403,8 @@ async function main(): Promise<void> {
   app.get("/sse", (req, res) => {
     withRequestAuth(req, res, async () => {
       const transport = new SSEServerTransport("/messages", res);
-      transports[transport.sessionId] = transport;
+      const server = createDatasecServer();
+      await sessions.add(transport.sessionId, transport, server);
       if (req.datasecAuth) {
         sessionKeyNames[transport.sessionId] = req.datasecAuth.name;
         console.error(
@@ -398,10 +412,9 @@ async function main(): Promise<void> {
         );
       }
       res.on("close", () => {
-        delete transports[transport.sessionId];
+        void sessions.remove(transport.sessionId);
         delete sessionKeyNames[transport.sessionId];
       });
-      const server = createDatasecServer();
       await server.connect(transport);
     });
   });
@@ -409,7 +422,7 @@ async function main(): Promise<void> {
   app.post("/messages", (req, res) => {
     withRequestAuth(req, res, async () => {
       const sessionId = req.query.sessionId as string;
-      const existing = transports[sessionId];
+      const existing = transportOf(sessionId);
       if (!(existing instanceof SSEServerTransport)) {
         res.status(400).json({
           jsonrpc: "2.0",
@@ -425,11 +438,13 @@ async function main(): Promise<void> {
       if (req.datasecAuth && sessionId) {
         sessionKeyNames[sessionId] = req.datasecAuth.name;
       }
+      sessions.touch(sessionId);
       await existing.handlePostMessage(req, res, req.body);
     });
   });
 
-  app.listen(PORT, HOST, () => {
+  const httpServer = app.listen(PORT, HOST, () => {
+    sessions.startSweeper(sessionLimits.sweepIntervalMs);
     try {
       startWatcher();
     } catch (e) {
@@ -453,9 +468,23 @@ async function main(): Promise<void> {
       `[datasec-mcp] HTTP listening http://${HOST}:${PORT}/mcp ` +
         `(SSE /sse, connect /connect) env=${session.env} tokenLoaded=${session.tokenLoaded} ` +
         `writes=${session.writesEnabled} helpers=${helpersEnabled()} auth=${mode} ` +
-        `requireUserToken=${requireUserToken()}`
+        `requireUserToken=${requireUserToken()} ` +
+        `sessionIdleTtlMs=${sessionLimits.idleTtlMs} maxSessions=${sessionLimits.maxSessions}`
     );
   });
+
+  let shuttingDown = false;
+  const shutdown = (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.error(`[datasec-mcp] ${signal} received, closing HTTP sessions`);
+    sessions.stopSweeper();
+    void sessions.closeAll().finally(() => {
+      httpServer.close(() => process.exit(0));
+    });
+  };
+  process.on("SIGINT", () => shutdown("SIGINT"));
+  process.on("SIGTERM", () => shutdown("SIGTERM"));
 }
 
 main().catch((err) => {
